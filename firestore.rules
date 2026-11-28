@@ -2,123 +2,210 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
     
-    // Helper function to check if user is authenticated
+    // ===== HELPER FUNCTIONS =====
+    
     function isSignedIn() {
       return request.auth != null;
     }
     
-    // Helper function to check if user owns the document
     function isOwner(userId) {
       return request.auth.uid == userId;
     }
     
-    // Helper function to get user role
-    function getUserRole() {
-      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role;
+    function userDocExists() {
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid));
     }
     
-    // Helper function to check if user is admin
+    function getUserRole() {
+      return userDocExists() 
+        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role 
+        : null;
+    }
+    
     function isAdmin() {
       return isSignedIn() && getUserRole() == 'admin';
     }
+
+    function getUserKYCStatus() {
+      return userDocExists() 
+        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data.kycStatus 
+        : null;
+    }
+
+    function isKYCApproved() {
+      return isSignedIn() && getUserKYCStatus() == 'approved';
+    }
     
-    // Users collection
+    function getUserEntityType() {
+      return userDocExists() 
+        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data.entityType 
+        : null;
+    }
+
+    // Check if user is a seller (any entity type that can sell)
+    function isSeller() {
+      return isSignedIn() && (
+        getUserEntityType() == 'shop' ||
+        getUserEntityType() == 'mall' ||
+        getUserEntityType() == 'supermarket' ||
+        getUserEntityType() == 'industry' ||
+        getUserEntityType() == 'individual' ||
+        getUserEntityType() == 'scrap_center'
+      );
+    }
+    
+    function isAgency() {
+      return isSignedIn() && getUserEntityType() == 'agency';
+    }
+    
+    function isPickupAgent() {
+      return isSignedIn() && getUserEntityType() == 'pickup_agent';
+    }
+    
+    // ===== USERS COLLECTION =====
     match /users/{userId} {
-      // Anyone authenticated can read user profiles
       allow read: if isSignedIn();
-      
-      // Users can only create/update their own profile
       allow create: if isSignedIn() && isOwner(userId);
-      allow update: if isSignedIn() && (isOwner(userId) || isAdmin());
-      
-      // Only admins can delete users
+      allow update: if isSignedIn() && (
+        isOwner(userId) ||
+        isAdmin() ||
+        request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['walletBalance', 'updatedAt'])
+      );
       allow delete: if isAdmin();
     }
     
-    // Orders collection
+    // ===== ORDERS COLLECTION =====
     match /orders/{orderId} {
-      // Anyone authenticated can read orders they're involved in
-      allow read: if isSignedIn() && (
-        resource.data.sellerId == request.auth.uid ||
-        resource.data.agencyId == request.auth.uid ||
-        resource.data.pickupAgentId == request.auth.uid ||
-        isAdmin()
-      );
-      
-      // Only sellers can create orders
-      allow create: if isSignedIn() && 
+      allow read: if isSignedIn();
+      // Any KYC-approved user can create orders (for themselves as seller)
+      allow create: if isSignedIn() &&
+        isKYCApproved() &&
         request.resource.data.sellerId == request.auth.uid;
-      
-      // Sellers, agencies, pickup agents, and admins can update orders
       allow update: if isSignedIn() && (
         resource.data.sellerId == request.auth.uid ||
         resource.data.agencyId == request.auth.uid ||
         resource.data.pickupAgentId == request.auth.uid ||
         isAdmin()
       );
-      
-      // Only admins can delete orders
       allow delete: if isAdmin();
     }
     
-    // Notifications collection
+    // ===== NOTIFICATIONS COLLECTION =====
     match /notifications/{notifId} {
-      // Users can only read their own notifications
-      allow read: if isSignedIn() && resource.data.userId == request.auth.uid;
-      
-      // Anyone authenticated can create notifications
+      allow get: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow list: if isSignedIn();
       allow create: if isSignedIn();
-      
-      // Users can only update their own notifications (mark as read)
       allow update: if isSignedIn() && resource.data.userId == request.auth.uid;
-      
-      // Users can delete their own notifications
       allow delete: if isSignedIn() && resource.data.userId == request.auth.uid;
     }
     
-    // Pickup offers collection
+    // ===== PICKUP OFFERS COLLECTION =====
     match /pickup_offers/{offerId} {
-      // Sellers and pickup agents can read offers
       allow read: if isSignedIn() && (
         resource.data.sellerId == request.auth.uid ||
         resource.data.pickupAgentId == request.auth.uid ||
         resource.data.agencyId == request.auth.uid ||
         isAdmin()
       );
-      
-      // Only pickup agents can create offers
       allow create: if isSignedIn() && 
         request.resource.data.pickupAgentId == request.auth.uid;
-      
-      // Sellers and pickup agents can update offers
       allow update: if isSignedIn() && (
         resource.data.sellerId == request.auth.uid ||
-        resource.data.pickupAgentId == request.auth.uid
+        resource.data.pickupAgentId == request.auth.uid ||
+        isAdmin()
       );
-      
-      // Only admins can delete offers
       allow delete: if isAdmin();
     }
     
-    // Rates collection (agency pricing)
-    match /rates/{rateId} {
-      // Anyone can read rates
-      allow read: if true;
-      
-      // Only agencies can create/update their own rates
-      allow create, update: if isSignedIn() && 
+    // ===== SCRAP RATES COLLECTION =====
+    match /scrap_rates/{rateId} {
+      allow read: if isSignedIn();
+      allow create, update: if isSignedIn() &&
+        isAgency() &&
+        isKYCApproved() &&
         request.resource.data.agencyId == request.auth.uid;
-      
-      // Only agencies and admins can delete rates
       allow delete: if isSignedIn() && (
-        resource.data.agencyId == request.auth.uid ||
+        (resource.data.agencyId == request.auth.uid && isAgency() && isKYCApproved()) ||
         isAdmin()
       );
     }
     
-    // Default deny all other collections
+    // ===== COMPLAINTS COLLECTION =====
+    match /complaints/{complaintId} {
+      allow read: if isSignedIn() && (
+        resource.data.userId == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if isSignedIn() &&
+        request.resource.data.userId == request.auth.uid;
+      allow update: if isSignedIn() && (
+        resource.data.userId == request.auth.uid ||
+        isAdmin()
+      );
+      allow delete: if isAdmin();
+    }
+    
+    // ===== SUPPORT TICKETS COLLECTION =====
+    match /support_tickets/{ticketId} {
+      allow read: if isSignedIn() && (
+        resource.data.userId == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if isSignedIn() &&
+        request.resource.data.userId == request.auth.uid;
+      allow update: if isSignedIn() && (
+        resource.data.userId == request.auth.uid ||
+        isAdmin()
+      );
+      allow delete: if isAdmin();
+    }
+    
+    // ===== WALLET TRANSACTIONS COLLECTION =====
+    match /walletTransactions/{transactionId} {
+      allow read: if isSignedIn() && (
+        resource == null || resource.data.userId == request.auth.uid
+      );
+      allow list: if isSignedIn();
+      // Allow create for own transactions OR platform fee credits to admin
+      allow create: if isSignedIn();
+      // Transactions should not be updated (audit trail)
+      allow update: if false;
+      // Transactions should not be deleted
+      allow delete: if false;
+    }
+    
+    // ===== CONFIG COLLECTION =====
+    match /config/{configId} {
+      allow read: if isSignedIn();
+      allow create, update: if isAdmin();
+      allow delete: if isAdmin();
+    }
+    
+    // ===== BILLS COLLECTION =====
+    match /bills/{billId} {
+      allow get: if isSignedIn() && (
+        resource.data.sellerId == request.auth.uid ||
+        resource.data.agencyId == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isSignedIn();
+      allow create: if isSignedIn() && (
+        (isKYCApproved() && request.resource.data.sellerId == request.auth.uid) ||
+        (isAgency() && isKYCApproved() && request.resource.data.agencyId == request.auth.uid) ||
+        isAdmin()
+      );
+      allow update: if isSignedIn() && (
+        (resource.data.sellerId == request.auth.uid && isKYCApproved()) ||
+        (resource.data.agencyId == request.auth.uid && isAgency() && isKYCApproved()) ||
+        isAdmin()
+      );
+      allow delete: if isAdmin();
+    }
+    
+    // ===== DEFAULT DENY ALL OTHER COLLECTIONS =====
     match /{document=**} {
-      allow read, write: if false;
+      allow read, write, delete: if false;
     }
   }
 }

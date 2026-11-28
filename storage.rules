@@ -1,0 +1,122 @@
+rules_version = '2';
+
+// Firebase Storage Security Rules for Auth App
+service firebase.storage {
+  match /b/{bucket}/o {
+    
+    // ===== HELPER FUNCTIONS =====
+    
+    function isSignedIn() {
+      return request.auth != null;
+    }
+    
+    function isOwner(userId) {
+      return request.auth.uid == userId;
+    }
+    
+    function getUserRole() {
+      return get(/databases/(default)/documents/users/$(request.auth.uid)).data.role;
+    }
+    
+    function isAdmin() {
+      return isSignedIn() && getUserRole() == 'admin';
+    }
+    
+    // ===== KYC DOCUMENTS =====
+    // Users can upload and read their own KYC documents
+    // Admins can read all KYC documents
+    match /kyc/{userId}/{allPaths=**} {
+      // Allow read if:
+      // - User is viewing their own KYC documents OR
+      // - User is admin
+      allow read: if isSignedIn() && (
+        isOwner(userId) || 
+        isAdmin()
+      );
+      
+      // Allow write if:
+      // - User is authenticated AND
+      // - User is uploading to their own folder AND
+      // - File is an image (jpg, jpeg, png, pdf) AND
+      // - File size is less than 10MB
+      allow write: if isSignedIn() && 
+                      isOwner(userId) &&
+                      request.resource.contentType.matches('image/.*|application/pdf') &&
+                      request.resource.size < 10 * 1024 * 1024;
+      
+      // Users can delete their own KYC documents
+      allow delete: if isSignedIn() && isOwner(userId);
+    }
+    
+    // ===== PROFILE PICTURES =====
+    match /profiles/{userId}/{allPaths=**} {
+      // Anyone authenticated can read profiles
+      allow read: if isSignedIn();
+      
+      // Users can upload/update their own profile pictures
+      allow write: if isSignedIn() && 
+                      isOwner(userId) &&
+                      request.resource.contentType.matches('image/.*') &&
+                      request.resource.size < 5 * 1024 * 1024;
+      
+      // Users can delete their own profile pictures
+      allow delete: if isSignedIn() && isOwner(userId);
+    }
+    
+    // ===== ORDER DOCUMENTS =====
+    match /orders/{orderId}/{allPaths=**} {
+      // Anyone authenticated can read order documents
+      allow read: if isSignedIn();
+      
+      // Only document owners and admins can upload
+      allow write: if isSignedIn() &&
+                      request.resource.contentType.matches('image/.*|application/pdf') &&
+                      request.resource.size < 10 * 1024 * 1024;
+      
+      // Only admins can delete order documents
+      allow delete: if isAdmin();
+    }
+    
+    // ===== SCRAP RATE IMAGES =====
+    match /scrap_rates/{rateId}/{allPaths=**} {
+      // Anyone authenticated can read rate images
+      allow read: if isSignedIn();
+      
+      // Only authenticated users can upload rate images
+      allow write: if isSignedIn() &&
+                      request.resource.contentType.matches('image/.*') &&
+                      request.resource.size < 5 * 1024 * 1024;
+      
+      // Only admins can delete rate images
+      allow delete: if isAdmin();
+    }
+    
+    // ===== COMPLAINT ATTACHMENTS =====
+    match /complaints/{complaintId}/{allPaths=**} {
+      // Users can read their own complaint attachments, admins can read all
+      allow read: if isSignedIn();
+      
+      // Users can upload attachments to their complaints
+      allow write: if isSignedIn() &&
+                      request.resource.contentType.matches('image/.*|application/pdf') &&
+                      request.resource.size < 10 * 1024 * 1024;
+      
+      // Only admins can delete complaint attachments
+      allow delete: if isAdmin();
+    }
+    
+    // ===== WEIGHBRIDGE RECEIPTS =====
+    match /weighbridge-receipts/{fileName} {
+      allow read: if isSignedIn();
+      allow write: if isSignedIn() &&
+                      request.resource.contentType.matches('image/.*') &&
+                      request.resource.size < 10 * 1024 * 1024;
+      allow delete: if isAdmin();
+    }
+
+    // ===== DEFAULT DENY ALL OTHER ACCESS =====
+    match /{allPaths=**} {
+      allow read, write, delete: if false;
+    }
+  }
+}

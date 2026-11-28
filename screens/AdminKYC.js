@@ -1,9 +1,9 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import {
-  View, Text, ScrollView, TouchableOpacity, StyleSheet,
-  SafeAreaView, StatusBar, ActivityIndicator, Alert,
-  RefreshControl, Linking,
+  View, Text, ScrollView, TouchableOpacity, StyleSheet, StatusBar, ActivityIndicator, Alert,
+  RefreshControl, Modal,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { db } from '../firebase';
 import { collection, getDocs, doc, updateDoc, serverTimestamp } from 'firebase/firestore';
@@ -18,13 +18,14 @@ export default function AdminKYC() {
   const [refreshing, setRefreshing] = useState(false);
   const [activeTab, setActiveTab] = useState('Pending');
   const [processingId, setProcessingId] = useState(null);
+  const [filterVisible, setFilterVisible] = useState(false);
 
   const fetchUsers = useCallback(async () => {
     try {
       const snap = await getDocs(collection(db, 'users'));
       const data = snap.docs
         .map(d => ({ id: d.id, ...d.data() }))
-        .filter(u => ['agency', 'scrap_center'].includes(u.entityType));
+        .filter(u => u.kycStatus && u.kycStatus !== 'not_submitted');
       data.sort((a, b) => (b.kycSubmittedAt?.toMillis?.() || 0) - (a.kycSubmittedAt?.toMillis?.() || 0));
       setUsers(data);
     } catch (e) {
@@ -80,10 +81,7 @@ export default function AdminKYC() {
     );
   };
 
-  const openDoc = (url) => {
-    if (!url) { Alert.alert('Not Available', 'Document not uploaded yet.'); return; }
-    Linking.openURL(url).catch(() => Alert.alert('Error', 'Could not open document.'));
-  };
+
 
   const fmt = (ts) => ts?.toDate?.()?.toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) ?? '—';
 
@@ -108,13 +106,59 @@ export default function AdminKYC() {
         {pendingCount > 0 && <View style={styles.badge}><Text style={styles.badgeText}>{pendingCount}</Text></View>}
       </View>
 
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.tabRow} contentContainerStyle={{ paddingHorizontal: 16, gap: 8 }}>
-        {KYC_TABS.map(tab => (
-          <TouchableOpacity key={tab} style={[styles.tab, activeTab === tab && styles.tabActive]} onPress={() => setActiveTab(tab)}>
-            <Text style={[styles.tabText, activeTab === tab && styles.tabTextActive]}>{tab}</Text>
-          </TouchableOpacity>
-        ))}
-      </ScrollView>
+      {/* Filter Button */}
+      <View style={styles.filterRow}>
+        <TouchableOpacity 
+          style={styles.filterBtn} 
+          onPress={() => setFilterVisible(true)}
+          activeOpacity={0.7}
+        >
+          <Ionicons name="funnel-outline" size={16} color={AD.primary} />
+          <Text style={styles.filterBtnText}>{activeTab}</Text>
+          <Ionicons name="chevron-down" size={16} color={AD.primary} />
+        </TouchableOpacity>
+      </View>
+
+      {/* Filter Modal */}
+      <Modal
+        visible={filterVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setFilterVisible(false)}
+      >
+        <TouchableOpacity 
+          style={styles.modalOverlay} 
+          activeOpacity={1} 
+          onPress={() => setFilterVisible(false)}
+        >
+          <View style={styles.modalContent}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Filter by Status</Text>
+              <TouchableOpacity onPress={() => setFilterVisible(false)}>
+                <Ionicons name="close" size={24} color={AD.textPrimary} />
+              </TouchableOpacity>
+            </View>
+            {KYC_TABS.map(tab => (
+              <TouchableOpacity
+                key={tab}
+                style={[styles.filterOption, activeTab === tab && styles.filterOptionActive]}
+                onPress={() => {
+                  setActiveTab(tab);
+                  setFilterVisible(false);
+                }}
+                activeOpacity={0.7}
+              >
+                <Text style={[styles.filterOptionText, activeTab === tab && styles.filterOptionTextActive]}>
+                  {tab}
+                </Text>
+                {activeTab === tab && (
+                  <Ionicons name="checkmark" size={20} color={AD.primary} />
+                )}
+              </TouchableOpacity>
+            ))}
+          </View>
+        </TouchableOpacity>
+      </Modal>
 
       <ScrollView
         contentContainerStyle={styles.list}
@@ -132,6 +176,7 @@ export default function AdminKYC() {
             const isPending = user.kycStatus === 'pending';
             const isApproved = user.kycStatus === 'approved';
             const isProcessing = processingId === user.id;
+            const isAgency = user.entityType === 'agency';
 
             return (
               <View key={user.id} style={[styles.card, isPending && styles.cardPending]}>
@@ -169,16 +214,52 @@ export default function AdminKYC() {
 
                 {/* Business Info */}
                 <View style={styles.infoGrid}>
-                  {user.gstNumber && (
+                  {user.entityType && (
                     <View style={styles.infoItem}>
-                      <Text style={styles.infoLabel}>GST Number</Text>
-                      <Text style={styles.infoValue}>{user.gstNumber}</Text>
+                      <Text style={styles.infoLabel}>Type</Text>
+                      <Text style={styles.infoValue}>{user.entityType === 'agency' ? 'Agency' : 'Scrap Center'}</Text>
                     </View>
                   )}
-                  {user.location && (
+                  {user.kycData?.licenseNumber && (
                     <View style={styles.infoItem}>
-                      <Text style={styles.infoLabel}>Location</Text>
-                      <Text style={styles.infoValue}>{user.location}</Text>
+                      <Text style={styles.infoLabel}>License Number</Text>
+                      <Text style={styles.infoValue}>{user.kycData.licenseNumber}</Text>
+                    </View>
+                  )}
+                  {user.kycData?.gstNumber && (
+                    <View style={styles.infoItem}>
+                      <Text style={styles.infoLabel}>GST Number</Text>
+                      <Text style={styles.infoValue}>{user.kycData.gstNumber}</Text>
+                    </View>
+                  )}
+                  {user.kycData?.aadhaarNumber && (
+                    <View style={styles.infoItem}>
+                      <Text style={styles.infoLabel}>Aadhaar Number</Text>
+                      <Text style={styles.infoValue}>{user.kycData.aadhaarNumber}</Text>
+                    </View>
+                  )}
+                  {user.kycData?.panNumber && (
+                    <View style={styles.infoItem}>
+                      <Text style={styles.infoLabel}>PAN Number</Text>
+                      <Text style={styles.infoValue}>{user.kycData.panNumber}</Text>
+                    </View>
+                  )}
+                  {user.kycData?.address && (
+                    <View style={[styles.infoItem, { minWidth: '100%' }]}>
+                      <Text style={styles.infoLabel}>Address</Text>
+                      <Text style={styles.infoValue}>{user.kycData.address}</Text>
+                    </View>
+                  )}
+                  {user.kycData?.city && (
+                    <View style={styles.infoItem}>
+                      <Text style={styles.infoLabel}>City</Text>
+                      <Text style={styles.infoValue}>{user.kycData.city}, {user.kycData.state}</Text>
+                    </View>
+                  )}
+                  {user.kycData?.pincode && (
+                    <View style={styles.infoItem}>
+                      <Text style={styles.infoLabel}>Pincode</Text>
+                      <Text style={styles.infoValue}>{user.kycData.pincode}</Text>
                     </View>
                   )}
                   {user.phone && (
@@ -191,26 +272,6 @@ export default function AdminKYC() {
                     <Text style={styles.infoLabel}>Submitted</Text>
                     <Text style={styles.infoValue}>{fmt(user.kycSubmittedAt)}</Text>
                   </View>
-                </View>
-
-                {/* Documents */}
-                <View style={styles.docsSection}>
-                  <Text style={styles.docsTitle}>Documents</Text>
-                  {[
-                    { label: 'GST Certificate', url: kycDocs.gstCertificateUrl, icon: 'document-text-outline' },
-                    { label: 'Business License', url: kycDocs.businessLicenseUrl, icon: 'document-outline' },
-                  ].map((docItem, i) => (
-                    <TouchableOpacity key={i} style={[styles.docRow, !docItem.url && styles.docRowDisabled]} onPress={() => openDoc(docItem.url)}>
-                      <View style={[styles.docIcon, { backgroundColor: docItem.url ? AD.primaryLight : AD.surfaceAlt }]}>
-                        <Ionicons name={docItem.icon} size={16} color={docItem.url ? AD.primary : AD.textMuted} />
-                      </View>
-                      <Text style={[styles.docLabel, !docItem.url && { color: AD.textMuted }]}>{docItem.label}</Text>
-                      {docItem.url
-                        ? <><Text style={styles.docUploaded}>Uploaded</Text><Ionicons name="open-outline" size={14} color={AD.primary} /></>
-                        : <Text style={styles.docMissing}>Not uploaded</Text>
-                      }
-                    </TouchableOpacity>
-                  ))}
                 </View>
 
                 {/* Rejection reason */}
@@ -257,6 +318,8 @@ export default function AdminKYC() {
         )}
         <View style={{ height: 40 }} />
       </ScrollView>
+
+
     </SafeAreaView>
   );
 }
@@ -271,11 +334,83 @@ const styles = StyleSheet.create({
   badge: { backgroundColor: AD.warning, borderRadius: 20, minWidth: 32, height: 32, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 10 },
   badgeText: { color: '#fff', fontSize: 14, fontWeight: '800' },
 
-  tabRow: { maxHeight: 50, backgroundColor: AD.surface, borderBottomWidth: 1, borderBottomColor: AD.border },
-  tab: { paddingHorizontal: 16, paddingVertical: 8, borderRadius: 20, marginVertical: 8, backgroundColor: AD.surfaceAlt, borderWidth: 1, borderColor: AD.border },
-  tabActive: { backgroundColor: AD.primary, borderColor: AD.primary },
-  tabText: { color: AD.textSecondary, fontSize: 13, fontWeight: '600' },
-  tabTextActive: { color: '#fff' },
+  filterRow: { 
+    paddingHorizontal: 16, 
+    paddingVertical: 12, 
+    backgroundColor: AD.surface,
+    borderBottomWidth: 1,
+    borderBottomColor: AD.border,
+  },
+  filterBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: AD.primaryLight,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderRadius: ADR.lg,
+    borderWidth: 1.5,
+    borderColor: AD.primary + '40',
+    alignSelf: 'flex-start',
+  },
+  filterBtnText: {
+    color: AD.primary,
+    fontSize: 14,
+    fontWeight: '700',
+  },
+
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.5)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 20,
+  },
+  modalContent: {
+    backgroundColor: AD.surface,
+    borderRadius: ADR.xl,
+    width: '100%',
+    maxWidth: 400,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.3,
+    shadowRadius: 8,
+    elevation: 8,
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    padding: 20,
+    borderBottomWidth: 1,
+    borderBottomColor: AD.border,
+  },
+  modalTitle: {
+    fontSize: 18,
+    fontWeight: '700',
+    color: AD.textPrimary,
+  },
+  filterOption: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 20,
+    paddingVertical: 16,
+    borderBottomWidth: 1,
+    borderBottomColor: AD.border,
+  },
+  filterOptionActive: {
+    backgroundColor: AD.primaryLight,
+  },
+  filterOptionText: {
+    fontSize: 15,
+    fontWeight: '600',
+    color: AD.textSecondary,
+  },
+  filterOptionTextActive: {
+    color: AD.primary,
+    fontWeight: '700',
+  },
 
   list: { padding: 16, gap: 14, paddingBottom: 40 },
   emptyBox: { alignItems: 'center', paddingTop: 60, gap: 10 },
@@ -300,15 +435,6 @@ const styles = StyleSheet.create({
   infoItem: { minWidth: '45%', flex: 1 },
   infoLabel: { fontSize: 10, color: AD.textMuted, fontWeight: '600', textTransform: 'uppercase', letterSpacing: 0.4, marginBottom: 2 },
   infoValue: { fontSize: 13, fontWeight: '600', color: AD.textPrimary },
-
-  docsSection: { backgroundColor: AD.surfaceAlt, borderRadius: ADR.md, padding: 12, marginBottom: 12 },
-  docsTitle: { fontSize: 11, fontWeight: '700', color: AD.textMuted, textTransform: 'uppercase', letterSpacing: 0.5, marginBottom: 10 },
-  docRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: AD.border },
-  docRowDisabled: { opacity: 0.6 },
-  docIcon: { width: 34, height: 34, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
-  docLabel: { flex: 1, fontSize: 13, fontWeight: '600', color: AD.textPrimary },
-  docUploaded: { fontSize: 12, color: AD.success, fontWeight: '600', marginRight: 4 },
-  docMissing: { fontSize: 12, color: AD.textMuted },
 
   rejectionBox: { flexDirection: 'row', alignItems: 'flex-start', gap: 6, backgroundColor: AD.dangerLight, borderRadius: ADR.sm, padding: 10, marginBottom: 10, borderWidth: 1, borderColor: AD.dangerBorder },
   rejectionText: { flex: 1, color: AD.danger, fontSize: 12 },

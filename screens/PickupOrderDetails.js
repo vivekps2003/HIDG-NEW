@@ -1,8 +1,8 @@
 import React, { useState } from 'react';
 import {
-  View, Text, ScrollView, TouchableOpacity, StyleSheet,
-  SafeAreaView, StatusBar, Alert, ActivityIndicator,
+  View, Text, ScrollView, TouchableOpacity, StyleSheet, StatusBar, Alert, ActivityIndicator,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { db } from '../firebase';
 import { doc, updateDoc, serverTimestamp } from 'firebase/firestore';
@@ -82,7 +82,25 @@ export default function PickupOrderDetails({ route, navigation }) {
             <Ionicons name="cash-outline" size={20} color={P.primaryDark} />
             <View style={{ flex: 1 }}>
               <Text style={styles.commissionLabel}>Your Commission</Text>
-              <Text style={styles.commissionValue}>₹{order.totalCommission} (₹{order.commissionPerKg}/kg × {order.totalKg} kg)</Text>
+              <Text style={styles.commissionValue}>₹{order.totalCommission.toFixed(0)}</Text>
+              {order.weightVerified && order.commissionDifference !== undefined && order.commissionDifference !== 0 && (
+                <View style={styles.commissionDiffRow}>
+                  <Ionicons 
+                    name={order.commissionDifference >= 0 ? 'trending-up' : 'trending-down'} 
+                    size={14} 
+                    color={order.commissionDifference >= 0 ? P.success : P.danger} 
+                  />
+                  <Text style={[styles.commissionDiffText, { color: order.commissionDifference >= 0 ? P.success : P.danger }]}>
+                    {order.commissionDifference >= 0 ? '+' : ''}₹{Math.abs(order.commissionDifference).toFixed(0)} after weight verification
+                  </Text>
+                </View>
+              )}
+              {!order.weightVerified && (
+                <Text style={styles.commissionNote}>₹{order.commissionPerKg}/kg × {order.totalKg} kg (estimated)</Text>
+              )}
+              {order.weightVerified && (
+                <Text style={styles.commissionNote}>₹{order.commissionPerKg}/kg × {order.totalKg} kg (verified)</Text>
+              )}
             </View>
           </View>
         )}
@@ -218,7 +236,10 @@ const styles = StyleSheet.create({
     borderWidth: 1, borderColor: P.border,
   },
   commissionLabel: { fontSize: 11, color: P.primaryDark, fontWeight: '600', textTransform: 'uppercase', letterSpacing: 0.5 },
-  commissionValue: { fontSize: 14, fontWeight: '700', color: P.primaryDark, marginTop: 2 },
+  commissionValue: { fontSize: 18, fontWeight: '800', color: P.primaryDark, marginTop: 2 },
+  commissionNote: { fontSize: 12, color: P.textMuted, marginTop: 4 },
+  commissionDiffRow: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 6 },
+  commissionDiffText: { fontSize: 13, fontWeight: '700' },
 
   timelineRow: { flexDirection: 'row', marginBottom: 4 },
   timelineLeft: { alignItems: 'center', width: 28, marginRight: 12 },

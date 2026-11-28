@@ -6,23 +6,39 @@ import {
 } from 'react-native';
 import { Picker } from '@react-native-picker/picker';
 import { Ionicons } from '@expo/vector-icons';
-import { createUserWithEmailAndPassword } from 'firebase/auth';
+import { createUserWithEmailAndPassword, updateProfile } from 'firebase/auth';
 import { doc, setDoc, serverTimestamp } from 'firebase/firestore';
 import { auth, db } from '../firebase';
 import * as Location from 'expo-location';
 import { C, S, R } from '../theme';
 
 const BUSINESS_TYPES = ['Select Type','Mall','Supermarket','Hospital','Industry / Factory','Hotel / Restaurant','Shop / Retail Store','Other'];
-const SCRAP_TYPES = ['Select Type','Metal Scrap Dealer (Iron/Steel)','Non-Ferrous Metal Dealer (Copper/Aluminium/Brass)','E-Waste / Electronic Scrap','Plastic Scrap Dealer','Paper / Cardboard Scrap','Vehicle / Automobile Scrap','Construction & Demolition Waste','General Waste Collector','Recycling Agency / Processor','Other'];
+
+// Dealer types for agencies (B2B scrap dealers)
+const DEALER_TYPES = [
+  { label: 'Wastepaper Dealer',        value: 'wastepaper_dealer',   icon: 'newspaper-outline',      color: '#F59E0B' },
+  { label: 'Iron / Steel Dealer',      value: 'iron_dealer',         icon: 'hammer-outline',         color: '#6B7280' },
+  { label: 'Aluminium Dealer',         value: 'aluminium_dealer',    icon: 'flash-outline',          color: '#3B82F6' },
+  { label: 'Copper Dealer',            value: 'copper_dealer',       icon: 'flash-outline',          color: '#F97316' },
+  { label: 'Brass Dealer',             value: 'brass_dealer',        icon: 'ellipse-outline',        color: '#D97706' },
+  { label: 'Plastic Scrap Dealer',     value: 'plastic_dealer',      icon: 'water-outline',          color: '#10B981' },
+  { label: 'E-Waste Dealer',           value: 'ewaste_dealer',       icon: 'hardware-chip-outline',  color: '#8B5CF6' },
+  { label: 'Glass Dealer',             value: 'glass_dealer',        icon: 'wine-outline',           color: '#06B6D4' },
+  { label: 'Rubber Dealer',            value: 'rubber_dealer',       icon: 'car-outline',            color: '#EF4444' },
+  { label: 'Cardboard Dealer',         value: 'cardboard_dealer',    icon: 'cube-outline',           color: '#92400E' },
+  { label: 'Multi-Material Dealer',    value: 'multi_dealer',        icon: 'layers-outline',         color: '#6366F1' },
+];
+
+// B2B MODE: Individual removed. Only business entities allowed.
 const ENTITY_OPTIONS = [
-  { label: 'Individual', value: 'individual', icon: 'person-outline' },
   { label: 'Shop / Retail', value: 'shop', icon: 'storefront-outline' },
   { label: 'Mall', value: 'mall', icon: 'business-outline' },
   { label: 'Supermarket', value: 'supermarket', icon: 'cart-outline' },
   { label: 'Industry', value: 'industry', icon: 'construct-outline' },
   { label: 'Scrap Center', value: 'scrap_center', icon: 'layers-outline' },
-  { label: 'Agency', value: 'agency', icon: 'briefcase-outline' },
-  { label: 'Pickup Partner', value: 'pickup_agent', icon: 'bicycle-outline' },
+  { label: 'Scrap Dealer / Agency', value: 'agency', icon: 'briefcase-outline' },
+  // DISABLED in B2B mode — pickup handled directly by dealer
+  // { label: 'Pickup Partner', value: 'pickup_agent', icon: 'bicycle-outline' },
 ];
 
 const getCapabilities = (type) => {
@@ -47,57 +63,64 @@ export default function RegisterScreen({ navigation }) {
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
-  const [entityType, setEntityType] = useState('individual');
+  const [entityType, setEntityType] = useState('shop');
   const [businessName, setBusinessName] = useState('');
   const [gstNumber, setGstNumber] = useState('');
   const [address, setAddress] = useState('');
   const [location, setLocation] = useState('');
   const [businessCategory, setBusinessCategory] = useState('Select Type');
+  const [dealerTypes, setDealerTypes] = useState([]);
   const [loading, setLoading] = useState(false);
   const [focused, setFocused] = useState(null);
-  const [logoTaps, setLogoTaps] = useState(0);
-  const [adminUnlocked, setAdminUnlocked] = useState(false);
 
-  const handleLogoTap = () => {
-    const next = logoTaps + 1;
-    setLogoTaps(next);
-    if (next === 5) {
-      setAdminUnlocked(true);
-      Alert.alert('🔐 Admin Mode', 'Admin registration unlocked.');
-    }
-  };
-
-  const isOrganization = entityType !== 'individual' && entityType !== 'admin';
-  const isAdmin = entityType === 'admin';
+  const isOrganization = entityType !== 'individual';
+  const isAdmin = false; // Admin accounts must be created via Firebase Console only
   const isAgency = entityType === 'agency';
   const isPickupAgent = entityType === 'pickup_agent';
 
   useEffect(() => {
     if (!isOrganization) {
       setBusinessName(''); setLocation(''); setAddress('');
-      setBusinessCategory('Select Type'); setGstNumber('');
+      setBusinessCategory('Select Type'); setGstNumber(''); setDealerTypes([]);
     } else if (isPickupAgent) {
-      setGstNumber(''); setBusinessCategory('Select Type');
+      setGstNumber(''); setBusinessCategory('Select Type'); setDealerTypes([]);
     }
   }, [entityType]);
 
+  const toggleDealerType = (value) => {
+    setDealerTypes(prev =>
+      prev.includes(value) ? prev.filter(v => v !== value) : [...prev, value]
+    );
+  };
+
   const validateGST = (gst) => /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(gst.trim().toUpperCase());
+
+  const validatePassword = (p) => {
+    if (p.length < 8) return 'Password must be at least 8 characters';
+    if (!/[A-Z]/.test(p)) return 'Password must contain at least one uppercase letter';
+    if (!/[0-9]/.test(p)) return 'Password must contain at least one number';
+    return null;
+  };
 
   const validate = () => {
     if (!name.trim() || !phone.trim() || !email.trim() || !password.trim()) {
       Alert.alert('Missing Fields', 'Please fill all required fields'); return false;
     }
-    if (password.length < 6) { Alert.alert('Weak Password', 'Minimum 6 characters'); return false; }
+    if (name.trim().length > 100) { Alert.alert('Invalid', 'Name is too long'); return false; }
+    const pwdError = validatePassword(password);
+    if (pwdError) { Alert.alert('Weak Password', pwdError); return false; }
     if (password !== confirmPassword) { Alert.alert('Mismatch', 'Passwords do not match'); return false; }
     if (phone.replace(/[^0-9]/g, '').length < 10) { Alert.alert('Invalid Phone', 'Enter a valid 10-digit number'); return false; }
-    if (isAdmin) return true;
     if (isOrganization) {
       if (!businessName.trim()) { Alert.alert('Missing', 'Enter business name'); return false; }
+      if (businessName.trim().length > 150) { Alert.alert('Invalid', 'Business name is too long'); return false; }
       if (!location.trim()) { Alert.alert('Missing', 'Enter location'); return false; }
       if (!address.trim()) { Alert.alert('Missing', 'Enter address'); return false; }
-      if (!isPickupAgent && businessCategory === 'Select Type') { Alert.alert('Missing', 'Select business type'); return false; }
+      if (address.trim().length > 300) { Alert.alert('Invalid', 'Address is too long'); return false; }
+      if (!isPickupAgent && !isAgency && businessCategory === 'Select Type') { Alert.alert('Missing', 'Select business type'); return false; }
       if (isAgency) {
-        if (!gstNumber.trim()) { Alert.alert('Required', 'GST Number is mandatory for agencies'); return false; }
+        if (dealerTypes.length === 0) { Alert.alert('Missing', 'Select at least one dealer type'); return false; }
+        if (!gstNumber.trim()) { Alert.alert('Required', 'GST Number is mandatory for dealers'); return false; }
         if (!validateGST(gstNumber)) { Alert.alert('Invalid GST', 'Enter a valid GST number (e.g. 22AAAAA0000A1Z5)'); return false; }
       }
     }
@@ -120,18 +143,10 @@ export default function RegisterScreen({ navigation }) {
     try {
       const userCred = await createUserWithEmailAndPassword(auth, email.trim().toLowerCase(), password);
       const uid = userCred.user.uid;
+      await updateProfile(userCred.user, { displayName: name.trim() });
       const { latitude, longitude } = await captureLocation();
       const now = serverTimestamp();
-      const userData = isAdmin ? {
-        role: 'admin',
-        entityType: 'admin',
-        name: name.trim(),
-        phone: phone.trim(),
-        email: email.trim().toLowerCase(),
-        profileCompleted: true,
-        createdAt: now,
-        updatedAt: now,
-      } : {
+      const userData = {
         role: 'participant', entityType, capabilities: getCapabilities(entityType),
         name: name.trim(), phone: phone.trim(), email: email.trim().toLowerCase(),
         businessName: isOrganization ? businessName.trim() : '',
@@ -140,17 +155,23 @@ export default function RegisterScreen({ navigation }) {
         latitude, longitude,
         serviceRadiusKm: isAgency ? 10 : isPickupAgent ? 15 : null,
         isActive: isAgency || isPickupAgent,
-        kycStatus: (isAgency || isPickupAgent) ? 'pending' : null,
         businessCategory: (!isPickupAgent && businessCategory !== 'Select Type') ? businessCategory.trim() : '',
+        dealerTypes: isAgency ? dealerTypes : [],
         gstNumber: isAgency ? gstNumber.trim().toUpperCase() : '',
+        kycStatus: 'not_submitted',
         profileCompleted: true, createdAt: now, updatedAt: now,
       };
+      
+      console.log('RegisterScreen: Creating user profile with data:', userData);
       await setDoc(doc(db, 'users', uid), userData);
+      console.log('RegisterScreen: User profile created successfully for uid:', uid);
+      
       if (!isAdmin && isAgency) {
         await setDoc(doc(db, 'agencies', uid), {
           agencyId: uid, businessName: businessName.trim(),
           email: email.trim().toLowerCase(), phone: phone.trim(),
           locationName: location.trim(), latitude, longitude,
+          dealerTypes,
           capabilities: getCapabilities(entityType), isActive: true, rates: [], createdAt: now,
         });
       }
@@ -164,6 +185,7 @@ export default function RegisterScreen({ navigation }) {
       Alert.alert('Welcome to HidG! ♻️', 'Your account has been created successfully.');
       navigation.replace('HomeRouter');
     } catch (error) {
+      console.error('RegisterScreen: Registration error -', error.code, error.message);
       const msgs = {
         'auth/email-already-in-use': 'This email is already registered',
         'auth/invalid-email': 'Invalid email format',
@@ -196,23 +218,15 @@ export default function RegisterScreen({ navigation }) {
 
         {/* Logo */}
         <View style={styles.logoArea}>
-          <TouchableOpacity onPress={handleLogoTap} activeOpacity={1}>
-            <View style={styles.logoBox}>
-              <Text style={styles.logoHid}>Hid</Text>
-              <Text style={styles.logoG}>G</Text>
-            </View>
-          </TouchableOpacity>
+          <View style={styles.logoBox}>
+            <Text style={styles.logoHid}>Hid</Text>
+            <Text style={styles.logoG}>G</Text>
+          </View>
           <Text style={styles.tagline}>Scrap Smart • Recycle Better</Text>
-          {adminUnlocked && (
-            <View style={styles.adminUnlockedBadge}>
-              <Ionicons name="shield-checkmark-outline" size={12} color="#4F46E5" />
-              <Text style={styles.adminUnlockedText}>Admin mode active</Text>
-            </View>
-          )}
         </View>
 
         <Text style={styles.pageTitle}>Create Account</Text>
-        <Text style={styles.pageSub}>Join the HidG recycling community ♻️</Text>
+        <Text style={styles.pageSub}>B2B Scrap Collection & Recycling Platform ♻️</Text>
 
         {/* Personal Info */}
         <View style={styles.section}>
@@ -254,7 +268,7 @@ export default function RegisterScreen({ navigation }) {
             <View style={[styles.inputWrap, focused === 'pass' && styles.inputWrapFocused]}>
               <Ionicons name="lock-closed-outline" size={17} color={C.textMuted} style={styles.inputIcon} />
               <TextInput style={styles.inputInner} value={password} onChangeText={setPassword}
-                secureTextEntry={!showPassword} placeholder="Min. 6 characters" placeholderTextColor={C.textMuted}
+                secureTextEntry={!showPassword} placeholder="Min. 8 chars, 1 uppercase, 1 number" placeholderTextColor={C.textMuted}
                 autoCapitalize="none" onFocus={() => focus('pass')} onBlur={blur} />
               <TouchableOpacity onPress={() => setShowPassword(!showPassword)} style={styles.eyeBtn}>
                 <Ionicons name={showPassword ? 'eye-off-outline' : 'eye-outline'} size={17} color={C.textMuted} />
@@ -294,16 +308,6 @@ export default function RegisterScreen({ navigation }) {
                 </Text>
               </TouchableOpacity>
             ))}
-            {adminUnlocked && (
-              <TouchableOpacity
-                style={[styles.entityBtn, styles.adminBtn, entityType === 'admin' && styles.adminBtnActive]}
-                onPress={() => setEntityType('admin')}
-                activeOpacity={0.7}
-              >
-                <Ionicons name="shield-checkmark-outline" size={20} color={entityType === 'admin' ? '#4F46E5' : '#9CA3AF'} />
-                <Text style={[styles.entityBtnText, entityType === 'admin' && styles.adminBtnText]}>Admin</Text>
-              </TouchableOpacity>
-            )}
           </View>
         </View>
 
@@ -342,7 +346,7 @@ export default function RegisterScreen({ navigation }) {
               </View>
             </View>
 
-            {!isPickupAgent && (
+            {!isPickupAgent && !isAgency && (
               <View style={styles.fieldGroup}>
                 <Text style={styles.label}>Business Category</Text>
                 <View style={[styles.inputWrap, styles.pickerWrap]}>
@@ -353,10 +357,34 @@ export default function RegisterScreen({ navigation }) {
                     dropdownIconColor={C.textSecondary}
                     mode="dropdown"
                   >
-                    {(isAgency || entityType === 'scrap_center' ? SCRAP_TYPES : BUSINESS_TYPES).map(t => (
+                    {BUSINESS_TYPES.map(t => (
                       <Picker.Item key={t} label={t} value={t} color={C.textPrimary} />
                     ))}
                   </Picker>
+                </View>
+              </View>
+            )}
+
+            {isAgency && (
+              <View style={styles.fieldGroup}>
+                <Text style={styles.label}>Dealer Specialization <Text style={styles.required}>*</Text></Text>
+                <Text style={styles.dealerHint}>Select all material types you deal in</Text>
+                <View style={styles.dealerGrid}>
+                  {DEALER_TYPES.map(dt => {
+                    const selected = dealerTypes.includes(dt.value);
+                    return (
+                      <TouchableOpacity
+                        key={dt.value}
+                        style={[styles.dealerBtn, selected && { borderColor: dt.color, backgroundColor: dt.color + '15' }]}
+                        onPress={() => toggleDealerType(dt.value)}
+                        activeOpacity={0.7}
+                      >
+                        <Ionicons name={dt.icon} size={16} color={selected ? dt.color : C.textMuted} />
+                        <Text style={[styles.dealerBtnText, selected && { color: dt.color }]}>{dt.label}</Text>
+                        {selected && <Ionicons name="checkmark-circle" size={14} color={dt.color} />}
+                      </TouchableOpacity>
+                    );
+                  })}
                 </View>
               </View>
             )}
@@ -462,9 +490,14 @@ const styles = StyleSheet.create({
   loginLink: { fontSize: 14, color: C.primary, fontWeight: '700' },
   footer: { textAlign: 'center', color: C.textMuted, fontSize: 13, marginTop: 20 },
 
-  adminUnlockedBadge: { flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: '#EEF2FF', borderRadius: 20, paddingHorizontal: 10, paddingVertical: 4, marginTop: 6, borderWidth: 1, borderColor: '#E0E7FF' },
-  adminUnlockedText: { fontSize: 11, color: '#4F46E5', fontWeight: '600' },
-  adminBtn: { borderColor: '#E0E7FF', backgroundColor: '#EEF2FF' },
-  adminBtnActive: { borderColor: '#4F46E5', backgroundColor: '#EEF2FF' },
-  adminBtnText: { color: '#4F46E5', fontWeight: '700' },
+  dealerHint: { fontSize: 12, color: C.textMuted, marginBottom: 10, marginTop: -2 },
+  dealerGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  dealerBtn: {
+    flexDirection: 'row', alignItems: 'center', gap: 6,
+    paddingVertical: 8, paddingHorizontal: 12, borderRadius: R.md,
+    backgroundColor: C.surfaceAlt, borderWidth: 1.5, borderColor: C.border,
+  },
+  dealerBtnText: { fontSize: 12, fontWeight: '600', color: C.textSecondary },
+
+
 });

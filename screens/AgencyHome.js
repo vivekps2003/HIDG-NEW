@@ -86,7 +86,21 @@ const AgencyHome = ({ navigation }) => {
         <View style={styles.header}>
           <View>
             <Text style={styles.welcome}>Welcome back,</Text>
-            <Text style={styles.agencyName}>{agencyData.businessName || 'Agency'} 🏢</Text>
+            <Text style={styles.agencyName}>{agencyData.businessName || 'Agency'} </Text>
+            {agencyData.dealerTypes?.length > 0 && (
+              <View style={styles.dealerTagsRow}>
+                {agencyData.dealerTypes.slice(0, 3).map((dt, i) => (
+                  <View key={i} style={styles.dealerTag}>
+                    <Text style={styles.dealerTagText}>{dt.replace(/_/g, ' ').replace('dealer', '').trim()}</Text>
+                  </View>
+                ))}
+                {agencyData.dealerTypes.length > 3 && (
+                  <View style={styles.dealerTag}>
+                    <Text style={styles.dealerTagText}>+{agencyData.dealerTypes.length - 3} more</Text>
+                  </View>
+                )}
+              </View>
+            )}
           </View>
           <TouchableOpacity onPress={() => navigation.navigate('Profile')}>
             <View style={styles.avatar}>
@@ -194,9 +208,11 @@ const AgencyHome = ({ navigation }) => {
             <Text style={styles.cardTitle}>Quick Actions</Text>
           </View>
           {[
-            { label: 'Manage Rates',    sub: 'Update buying prices',       icon: 'pricetag-outline', color: A.primary,     screen: 'Rates' },
-            { label: 'View Orders',     sub: 'Accept or reject requests',  icon: 'list-outline',     color: A.info,        screen: 'Orders' },
-            { label: 'Profile Settings',sub: 'Update your information',    icon: 'person-outline',   color: A.primaryDark, screen: 'Profile' },
+            { label: 'Manage Rates',    sub: 'Update buying prices',       icon: 'pricetag-outline',  color: A.primary,     screen: 'Rates' },
+            { label: 'View Orders',     sub: 'Accept or reject requests',  icon: 'list-outline',      color: A.info,        screen: 'Orders' },
+            { label: 'Manual Bill',     sub: 'Create a purchase bill',     icon: 'receipt-outline',   color: A.success,     screen: 'ManualBillScreen' },
+            { label: 'Bill History',     sub: 'View & re-share past bills', icon: 'time-outline',      color: A.info,        screen: 'ManualBillHistoryScreen' },
+            { label: 'Profile Settings',sub: 'Update your information',    icon: 'person-outline',    color: A.primaryDark, screen: 'Profile' },
           ].map((a, i, arr) => (
             <TouchableOpacity
               key={i}
@@ -293,6 +309,13 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10, paddingVertical: 4, borderRadius: 20, borderWidth: 1,
   },
   kycText: { fontSize: 11, fontWeight: '700' },
+
+  dealerTagsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 6 },
+  dealerTag: {
+    backgroundColor: A.primary + '18', borderRadius: 20,
+    paddingHorizontal: 8, paddingVertical: 3, borderWidth: 1, borderColor: A.primary + '40',
+  },
+  dealerTagText: { fontSize: 10, color: A.primaryDark, fontWeight: '700', textTransform: 'capitalize' },
 
   actionBtn: {
     flexDirection: 'row', alignItems: 'center', gap: 12,

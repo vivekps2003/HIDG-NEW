@@ -1,9 +1,11 @@
 import React, { useState } from 'react';
 import {
-  View, Text, ScrollView, TouchableOpacity, StyleSheet,
-  SafeAreaView, StatusBar, Alert, ActivityIndicator, TextInput,
+  View, Text, Image, ScrollView, TouchableOpacity, StyleSheet, StatusBar, Alert, ActivityIndicator, TextInput,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
+import * as ImagePicker from 'expo-image-picker';
+import * as ImageManipulator from 'expo-image-manipulator';
 import { db } from '../firebase';
 import { doc, updateDoc, serverTimestamp } from 'firebase/firestore';
 import { A, AS, AR } from '../agencyTheme';
@@ -20,6 +22,48 @@ export default function WeightVerificationScreen({ route, navigation }) {
     }))
   );
   const [processing, setProcessing] = useState(false);
+  const [receiptPhoto, setReceiptPhoto] = useState(null); // { uri, fileName }
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
+
+  const pickPhoto = async (useCamera) => {
+    const permResult = useCamera
+      ? await ImagePicker.requestCameraPermissionsAsync()
+      : await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!permResult.granted) {
+      Alert.alert('Permission Required', useCamera ? 'Camera access is needed.' : 'Gallery access is needed.');
+      return;
+    }
+    const result = useCamera
+      ? await ImagePicker.launchCameraAsync({ mediaTypes: ImagePicker.MediaTypeOptions.Images, quality: 0.7 })
+      : await ImagePicker.launchImageLibraryAsync({ mediaTypes: ImagePicker.MediaTypeOptions.Images, quality: 0.7 });
+    if (!result.canceled && result.assets?.[0]) {
+      setReceiptPhoto(result.assets[0]);
+    }
+  };
+
+  const showPhotoOptions = () => {
+    Alert.alert('Weighbridge Receipt', 'Choose photo source', [
+      { text: 'Camera', onPress: () => pickPhoto(true) },
+      { text: 'Gallery', onPress: () => pickPhoto(false) },
+      { text: 'Cancel', style: 'cancel' },
+    ]);
+  };
+
+  const uploadReceipt = async () => {
+    if (!receiptPhoto) return null;
+    setUploadingPhoto(true);
+    try {
+      // Compress + resize to keep base64 small enough for Firestore (< 1MB)
+      const compressed = await ImageManipulator.manipulateAsync(
+        receiptPhoto.uri,
+        [{ resize: { width: 800 } }],
+        { compress: 0.5, format: ImageManipulator.SaveFormat.JPEG, base64: true }
+      );
+      return `data:image/jpeg;base64,${compressed.base64}`;
+    } finally {
+      setUploadingPhoto(false);
+    }
+  };
 
   const updateWeight = (index, value) => {
     const updated = [...verifiedWeights];
@@ -64,15 +108,14 @@ export default function WeightVerificationScreen({ route, navigation }) {
       return;
     }
 
-    // Calculate distribution
-    const pickupCommission = order.commissionPerKg ? totalKg * order.commissionPerKg : 0;
-    const adminCommissionRate = 0.05; // 5% admin commission
-    const adminCommission = totalAmount * adminCommissionRate;
-    const sellerAmount = totalAmount - pickupCommission - adminCommission;
+    // B2B mode: no pickup commission
+    const adminCommissionPerKg = 0.25;
+    const adminCommission = totalKg * adminCommissionPerKg;
+    const sellerAmount = totalAmount - adminCommission;
 
     Alert.alert(
       'Confirm Weight',
-      `Verified weight: ${totalKg.toFixed(2)} kg\nTotal: ₹${totalAmount.toFixed(0)}\n\nDistribution:\nSeller: ₹${sellerAmount.toFixed(0)}\nPickup: ₹${pickupCommission.toFixed(0)}\nAdmin: ₹${adminCommission.toFixed(0)}\n\nSeller will be notified.`,
+      `Verified weight: ${totalKg.toFixed(2)} kg\nTotal: ₹${totalAmount.toFixed(0)}\n\nDistribution:\nSeller: ₹${sellerAmount.toFixed(0)}\nAdmin: ₹${adminCommission.toFixed(0)} (₹0.25/kg)\n\nSeller will be notified.`,
       [
         { text: 'Cancel', style: 'cancel' },
         {
@@ -80,6 +123,7 @@ export default function WeightVerificationScreen({ route, navigation }) {
           onPress: async () => {
             setProcessing(true);
             try {
+              const receiptUrl = await uploadReceipt();
               const updateData = {
                 materials,
                 totalKg,
@@ -89,11 +133,12 @@ export default function WeightVerificationScreen({ route, navigation }) {
                 status: 'weight_verified',
                 sellerVerificationRequired: true,
                 updatedAt: serverTimestamp(),
-                
-                // Payment distribution
-                totalCommission: pickupCommission,
-                adminCommission: adminCommission,
+                originalTotalKg: order.totalKg || 0,
+                originalEstimatedAmount: order.estimatedAmount || 0,
+                adminCommission,
                 sellerNetAmount: sellerAmount,
+                weightDifference: totalKg - (order.totalKg || 0),
+                ...(receiptUrl && { weighbridgeReceiptUrl: receiptUrl }),
               };
 
               await updateDoc(doc(db, 'orders', order.id), updateData);
@@ -103,6 +148,7 @@ export default function WeightVerificationScreen({ route, navigation }) {
                 const notif = NotificationTemplates.weightVerified(totalKg.toFixed(2), totalAmount.toFixed(0));
                 await sendNotification(order.sellerId, notif.type, notif.message, order.id);
               }
+              
               
               Alert.alert('Success', 'Weight verified! Seller will be notified.', [
                 { text: 'OK', onPress: () => navigation.goBack() }
@@ -120,9 +166,9 @@ export default function WeightVerificationScreen({ route, navigation }) {
   };
 
   const { totalKg, totalAmount } = calculateTotals();
-  const pickupCommission = order.commissionPerKg ? totalKg * order.commissionPerKg : 0;
-  const adminCommission = totalAmount * 0.05; // 5% admin commission
-  const sellerAmount = totalAmount - pickupCommission - adminCommission;
+  const adminCommissionPerKg = 0.25;
+  const adminCommission = totalKg * adminCommissionPerKg;
+  const sellerAmount = totalAmount - adminCommission;
 
   return (
     <SafeAreaView style={styles.container}>
@@ -203,6 +249,37 @@ export default function WeightVerificationScreen({ route, navigation }) {
           ))}
         </View>
 
+        {/* Weighbridge Receipt Photo */}
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>Weighbridge Receipt</Text>
+          <Text style={styles.cardSub}>Upload a photo of the weighbridge slip to build seller trust</Text>
+          {receiptPhoto ? (
+            <View style={styles.photoPreviewWrap}>
+              <Image source={{ uri: receiptPhoto.uri }} style={styles.photoPreview} resizeMode="cover" />
+              <View style={styles.photoActions}>
+                <TouchableOpacity style={styles.photoChangeBtn} onPress={showPhotoOptions}>
+                  <Ionicons name="camera-outline" size={15} color={A.primary} />
+                  <Text style={styles.photoChangeBtnText}>Change</Text>
+                </TouchableOpacity>
+                <TouchableOpacity style={styles.photoRemoveBtn} onPress={() => setReceiptPhoto(null)}>
+                  <Ionicons name="trash-outline" size={15} color={A.danger} />
+                  <Text style={styles.photoRemoveBtnText}>Remove</Text>
+                </TouchableOpacity>
+              </View>
+              <View style={styles.photoAddedBadge}>
+                <Ionicons name="checkmark-circle" size={14} color={A.success} />
+                <Text style={styles.photoAddedText}>Receipt attached</Text>
+              </View>
+            </View>
+          ) : (
+            <TouchableOpacity style={styles.photoUploadBtn} onPress={showPhotoOptions}>
+              <Ionicons name="camera" size={28} color={A.primary} />
+              <Text style={styles.photoUploadTitle}>Add Weighbridge Receipt</Text>
+              <Text style={styles.photoUploadSub}>Camera or Gallery • Optional</Text>
+            </TouchableOpacity>
+          )}
+        </View>
+
         {/* Summary */}
         <View style={styles.summaryCard}>
           <View style={styles.summaryRow}>
@@ -219,15 +296,9 @@ export default function WeightVerificationScreen({ route, navigation }) {
             <Text style={styles.summaryLabel}>→ Seller Amount</Text>
             <Text style={[styles.summaryValue, { color: A.success }]}>₹{sellerAmount.toFixed(0)}</Text>
           </View>
-          {pickupCommission > 0 && (
-            <View style={styles.summaryRow}>
-              <Text style={styles.summaryLabel}>→ Pickup Commission</Text>
-              <Text style={[styles.summaryValue, { color: A.info }]}>₹{pickupCommission.toFixed(0)}</Text>
-            </View>
-          )}
           <View style={styles.summaryRow}>
-            <Text style={styles.summaryLabel}>→ Admin Commission (5%)</Text>
-            <Text style={[styles.summaryValue, { color: A.primary }]}>₹{adminCommission.toFixed(0)}</Text>
+            <Text style={styles.summaryLabel}>→ Admin Commission (₹0.25/kg)</Text>
+            <Text style={[styles.summaryValue, { color: A.primary }]}>₹{adminCommission.toFixed(2)}</Text>
           </View>
           <View style={[styles.summaryRow, styles.totalRow]}>
             <Text style={styles.netLabel}>Agency Pays Total</Text>
@@ -237,12 +308,15 @@ export default function WeightVerificationScreen({ route, navigation }) {
 
         {/* Verify Button */}
         <TouchableOpacity
-          style={[styles.verifyBtn, processing && { opacity: 0.6 }]}
+          style={[styles.verifyBtn, (processing || uploadingPhoto) && { opacity: 0.6 }]}
           onPress={handleVerify}
-          disabled={processing}
+          disabled={processing || uploadingPhoto}
         >
-          {processing ? (
-            <ActivityIndicator color="#fff" />
+          {processing || uploadingPhoto ? (
+            <>
+              <ActivityIndicator color="#fff" />
+              <Text style={styles.verifyBtnText}>{uploadingPhoto ? 'Uploading...' : 'Verifying...'}</Text>
+            </>
           ) : (
             <>
               <Ionicons name="checkmark-done" size={20} color="#fff" />
@@ -331,4 +405,34 @@ const styles = StyleSheet.create({
     gap: 8, backgroundColor: A.success, borderRadius: AR.lg, paddingVertical: 16, ...AS.btn,
   },
   verifyBtnText: { color: '#fff', fontSize: 16, fontWeight: '800' },
+
+  cardSub: { fontSize: 12, color: A.textMuted, marginBottom: 12 },
+  photoUploadBtn: {
+    alignItems: 'center', justifyContent: 'center', gap: 8,
+    borderWidth: 2, borderColor: A.primary, borderStyle: 'dashed',
+    borderRadius: AR.lg, paddingVertical: 28, backgroundColor: A.primaryLight,
+  },
+  photoUploadTitle: { fontSize: 14, fontWeight: '700', color: A.primary },
+  photoUploadSub: { fontSize: 12, color: A.textMuted },
+  photoPreviewWrap: { gap: 10 },
+  photoPreview: { width: '100%', height: 200, borderRadius: AR.lg, backgroundColor: A.surfaceAlt },
+  photoActions: { flexDirection: 'row', gap: 10 },
+  photoChangeBtn: {
+    flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6,
+    paddingVertical: 10, borderRadius: AR.md,
+    backgroundColor: A.primaryLight, borderWidth: 1, borderColor: A.primary,
+  },
+  photoChangeBtnText: { fontSize: 13, fontWeight: '700', color: A.primary },
+  photoRemoveBtn: {
+    flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6,
+    paddingVertical: 10, borderRadius: AR.md,
+    backgroundColor: A.dangerLight, borderWidth: 1, borderColor: A.dangerBorder,
+  },
+  photoRemoveBtnText: { fontSize: 13, fontWeight: '700', color: A.danger },
+  photoAddedBadge: {
+    flexDirection: 'row', alignItems: 'center', gap: 6,
+    backgroundColor: A.successLight, borderRadius: AR.sm, padding: 8,
+    borderWidth: 1, borderColor: A.successBorder,
+  },
+  photoAddedText: { fontSize: 12, fontWeight: '600', color: A.success },
 });

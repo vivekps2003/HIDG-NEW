@@ -1,16 +1,13 @@
 import React, { useState, useEffect } from 'react';
 import {
   View, Text, TextInput, TouchableOpacity, ScrollView, Alert,
-  ActivityIndicator, StyleSheet, SafeAreaView, KeyboardAvoidingView,
-  Platform, Image, StatusBar,
+  ActivityIndicator, StyleSheet, KeyboardAvoidingView,
+  Platform, StatusBar,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { getAuth, signOut } from 'firebase/auth';
 import { getFirestore, doc, getDoc, updateDoc, serverTimestamp } from 'firebase/firestore';
-import { getStorage, ref, uploadBytes, getDownloadURL } from 'firebase/storage';
-import * as ImagePicker from 'expo-image-picker';
-import * as ImageManipulator from 'expo-image-manipulator';
-import * as DocumentPicker from 'expo-document-picker';
 import { useNavigation } from '@react-navigation/native';
 import { C, S, R } from '../theme';
 
@@ -29,14 +26,10 @@ const ENTITY_COLORS = {
 export default function ProfileScreen() {
   const auth = getAuth();
   const db = getFirestore();
-  const storage = getStorage();
   const navigation = useNavigation();
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [uploadingPhoto, setUploadingPhoto] = useState(false);
-  const [uploadingGst, setUploadingGst] = useState(false);
-  const [uploadingLicense, setUploadingLicense] = useState(false);
   const [userData, setUserData] = useState(null);
   const [focused, setFocused] = useState(null);
   const [form, setForm] = useState({
@@ -51,6 +44,8 @@ export default function ProfileScreen() {
         const snap = await getDoc(doc(db, 'users', user.uid));
         if (!snap.exists()) { navigation.replace('Login'); return; }
         const d = snap.data();
+        console.log('Profile - User entityType:', d.entityType);
+        console.log('Profile - User role:', d.role);
         setUserData(d);
         setForm({ name: d.name || '', phone: d.phone || '', businessName: d.businessName || '', location: d.location || '', address: d.address || '', businessCategory: d.businessCategory || '', gstNumber: d.gstNumber || '' });
       } catch (e) {
@@ -62,57 +57,7 @@ export default function ProfileScreen() {
     fetch();
   }, []);
 
-  const uploadFile = async (uri, path, contentType) => {
-    const storageRef = ref(storage, path);
-    const blob = await (await fetch(uri)).blob();
-    await uploadBytes(storageRef, blob, { contentType });
-    return getDownloadURL(storageRef);
-  };
 
-  const handlePhotoUpload = async () => {
-    try {
-      setUploadingPhoto(true);
-      const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
-      if (status !== 'granted') { Alert.alert('Permission Denied', 'Gallery access required'); return; }
-      const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], allowsEditing: true, aspect: [1, 1], quality: 0.8 });
-      if (result.canceled || !result.assets?.length) return;
-      const compressed = await ImageManipulator.manipulateAsync(result.assets[0].uri, [{ resize: { width: 512 } }], { compress: 0.7, format: ImageManipulator.SaveFormat.JPEG });
-      const url = await uploadFile(compressed.uri, `profilePictures/${auth.currentUser.uid}.jpg`, 'image/jpeg');
-      await updateDoc(doc(db, 'users', auth.currentUser.uid), { profilePictureUrl: url, updatedAt: serverTimestamp() });
-      setUserData(p => ({ ...p, profilePictureUrl: url }));
-      Alert.alert('Success', 'Profile photo updated!');
-    } catch (e) {
-      Alert.alert('Error', 'Upload failed. Try again.');
-    } finally {
-      setUploadingPhoto(false);
-    }
-  };
-
-  const handleKycUpload = async (type) => {
-    const isGst = type === 'gst';
-    const setUploading = isGst ? setUploadingGst : setUploadingLicense;
-    try {
-      setUploading(true);
-      const result = await DocumentPicker.getDocumentAsync({ type: ['application/pdf', 'image/jpeg', 'image/png'], copyToCacheDirectory: true });
-      if (result.canceled || !result.assets?.length) return;
-      const file = result.assets[0];
-      if (file.size > 5 * 1024 * 1024) { Alert.alert('Too Large', 'Max file size is 5 MB'); return; }
-      const path = `kyc/${auth.currentUser.uid}/${isGst ? 'gstCertificate' : 'businessLicense'}`;
-      const url = await uploadFile(file.uri, path, file.mimeType || 'application/pdf');
-      const payload = {
-        [`kycDocuments.${isGst ? 'gstCertificateUrl' : 'businessLicenseUrl'}`]: url,
-        updatedAt: serverTimestamp(),
-      };
-      if (userData?.kycStatus !== 'approved') { payload.kycStatus = 'pending'; payload.kycSubmittedAt = serverTimestamp(); }
-      await updateDoc(doc(db, 'users', auth.currentUser.uid), payload);
-      setUserData(p => ({ ...p, kycDocuments: { ...(p.kycDocuments || {}), [isGst ? 'gstCertificateUrl' : 'businessLicenseUrl']: url }, kycStatus: payload.kycStatus || p.kycStatus }));
-      Alert.alert('Uploaded', `${isGst ? 'GST Certificate' : 'Business License'} uploaded!`);
-    } catch (e) {
-      Alert.alert('Error', 'Upload failed.');
-    } finally {
-      setUploading(false);
-    }
-  };
 
   const handleSave = async () => {
     if (!form.name.trim()) { Alert.alert('Required', 'Name is required'); return; }
@@ -162,9 +107,8 @@ export default function ProfileScreen() {
 
   const isOrg = userData?.entityType !== 'individual';
   const isAgency = userData?.entityType === 'agency';
-  const isKycEligible = ['agency', 'scrap_center'].includes(userData?.entityType);
+  const isKycRequired = userData?.role !== 'admin';
   const kycStatus = userData?.kycStatus || 'not_submitted';
-  const kycDocs = userData?.kycDocuments || {};
   const entityColor = ENTITY_COLORS[userData?.entityType] || C.primary;
   const inputWrap = (f) => [styles.inputWrap, focused === f && styles.inputWrapFocused];
 
@@ -176,20 +120,11 @@ export default function ProfileScreen() {
 
           {/* Profile Header */}
           <View style={styles.profileHeader}>
-            <TouchableOpacity onPress={handlePhotoUpload} disabled={uploadingPhoto} style={styles.photoWrap}>
-              {userData?.profilePictureUrl
-                ? <Image source={{ uri: userData.profilePictureUrl }} style={styles.photo} />
-                : (
-                  <View style={[styles.photoPlaceholder, { backgroundColor: entityColor + '20', borderColor: entityColor }]}>
-                    <Text style={[styles.photoInitial, { color: entityColor }]}>{(userData?.name || 'U').charAt(0).toUpperCase()}</Text>
-                  </View>
-                )
-              }
-              {uploadingPhoto
-                ? <View style={styles.photoOverlay}><ActivityIndicator color="#fff" /></View>
-                : <View style={styles.editPhotoBtn}><Ionicons name="camera" size={14} color="#fff" /></View>
-              }
-            </TouchableOpacity>
+            <View style={styles.photoWrap}>
+              <View style={[styles.photoPlaceholder, { backgroundColor: entityColor + '20', borderColor: entityColor }]}>
+                <Text style={[styles.photoInitial, { color: entityColor }]}>{(userData?.name || 'U').charAt(0).toUpperCase()}</Text>
+              </View>
+            </View>
 
             <Text style={styles.profileName}>{userData?.name || 'User'}</Text>
             <Text style={styles.profileEmail}>{userData?.email}</Text>
@@ -302,50 +237,88 @@ export default function ProfileScreen() {
             </View>
           </View>
 
-          {/* KYC */}
-          {isKycEligible && (
+          {/* KYC Verification */}
+          {isKycRequired && (
             <View style={styles.section}>
-              <Text style={styles.sectionTitle}>KYC Verification</Text>
-
-              <View style={[styles.kycStatusBox, {
-                backgroundColor: kycStatus === 'approved' ? C.successLight : kycStatus === 'pending' ? C.warningLight : C.dangerLight,
-                borderColor: kycStatus === 'approved' ? C.successBorder : kycStatus === 'pending' ? C.warningBorder : C.dangerBorder,
-              }]}>
-                <Ionicons
-                  name={kycStatus === 'approved' ? 'shield-checkmark-outline' : kycStatus === 'pending' ? 'time-outline' : 'alert-circle-outline'}
-                  size={18}
-                  color={kycStatus === 'approved' ? C.success : kycStatus === 'pending' ? C.warning : C.danger}
-                />
-                <Text style={[styles.kycStatusText, { color: kycStatus === 'approved' ? C.success : kycStatus === 'pending' ? C.warning : C.danger }]}>
-                  KYC {kycStatus.replace('_', ' ').toUpperCase()}
-                </Text>
+              <View style={styles.sectionHeader}>
+                <Text style={styles.sectionTitle}>KYC Verification</Text>
+                {kycStatus === 'approved' && (
+                  <Ionicons name="shield-checkmark" size={20} color={C.success} />
+                )}
               </View>
 
-              {[
-                { label: 'GST Certificate', key: 'gstCertificateUrl', type: 'gst', uploading: uploadingGst },
-                { label: 'Business License', key: 'businessLicenseUrl', type: 'license', uploading: uploadingLicense },
-              ].map(doc => (
-                <View key={doc.key} style={styles.kycRow}>
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.kycDocLabel}>{doc.label}</Text>
-                    <Text style={[styles.kycDocStatus, { color: kycDocs[doc.key] ? C.success : C.textMuted }]}>
-                      {kycDocs[doc.key] ? '✓ Uploaded' : 'Not uploaded'}
-                    </Text>
-                  </View>
-                  <TouchableOpacity
-                    style={[styles.kycUploadBtn, (doc.uploading || kycStatus === 'approved') && styles.kycUploadBtnDisabled]}
-                    onPress={() => handleKycUpload(doc.type)}
-                    disabled={doc.uploading || kycStatus === 'approved'}
-                  >
-                    {doc.uploading
-                      ? <ActivityIndicator size="small" color={C.primary} />
-                      : <Text style={styles.kycUploadText}>{kycDocs[doc.key] ? 'Replace' : 'Upload'}</Text>
-                    }
-                  </TouchableOpacity>
+              <View style={[styles.kycStatusBox, {
+                backgroundColor: kycStatus === 'approved' ? C.successLight : kycStatus === 'pending' ? C.warningLight : kycStatus === 'rejected' ? C.dangerLight : C.surfaceAlt,
+                borderColor: kycStatus === 'approved' ? C.successBorder : kycStatus === 'pending' ? C.warningBorder : kycStatus === 'rejected' ? C.dangerBorder : C.border,
+              }]}>
+                <Ionicons
+                  name={kycStatus === 'approved' ? 'shield-checkmark-outline' : kycStatus === 'pending' ? 'time-outline' : kycStatus === 'rejected' ? 'close-circle-outline' : 'alert-circle-outline'}
+                  size={22}
+                  color={kycStatus === 'approved' ? C.success : kycStatus === 'pending' ? C.warning : kycStatus === 'rejected' ? C.danger : C.textMuted}
+                />
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.kycStatusTitle, { color: kycStatus === 'approved' ? C.success : kycStatus === 'pending' ? C.warning : kycStatus === 'rejected' ? C.danger : C.textMuted }]}>
+                    {kycStatus === 'approved' ? 'KYC Approved' : kycStatus === 'pending' ? 'KYC Under Review' : kycStatus === 'rejected' ? 'KYC Rejected' : 'KYC Not Submitted'}
+                  </Text>
+                  <Text style={styles.kycStatusDesc}>
+                    {kycStatus === 'approved' ? 'Your account is verified' : kycStatus === 'pending' ? 'Admin is reviewing your documents' : kycStatus === 'rejected' ? 'Please resubmit your documents' : 'Complete KYC to access all features'}
+                  </Text>
                 </View>
-              ))}
+              </View>
+
+              {kycStatus !== 'approved' && (
+                <TouchableOpacity
+                  style={styles.kycActionBtn}
+                  onPress={() => navigation.navigate('KYCVerification')}
+                >
+                  <Ionicons name="document-text-outline" size={18} color={C.primary} />
+                  <Text style={styles.kycActionText}>
+                    {kycStatus === 'not_submitted' ? 'Submit KYC Details' : kycStatus === 'rejected' ? 'Resubmit KYC' : 'View KYC Status'}
+                  </Text>
+                  <Ionicons name="chevron-forward" size={18} color={C.primary} />
+                </TouchableOpacity>
+              )}
+
+              {kycStatus === 'approved' && userData?.kycData && (
+                <View style={styles.kycDetailsBox}>
+                  <Text style={styles.kycDetailsTitle}>Verified Details</Text>
+                  {userData.entityType === 'agency' ? (
+                    <>
+                      {userData.kycData.licenseNumber && (
+                        <View style={styles.kycDetailRow}>
+                          <Text style={styles.kycDetailLabel}>License Number:</Text>
+                          <Text style={styles.kycDetailValue}>{userData.kycData.licenseNumber}</Text>
+                        </View>
+                      )}
+                      {userData.kycData.gstNumber && (
+                        <View style={styles.kycDetailRow}>
+                          <Text style={styles.kycDetailLabel}>GST Number:</Text>
+                          <Text style={styles.kycDetailValue}>{userData.kycData.gstNumber}</Text>
+                        </View>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      {userData.kycData.aadhaarNumber && (
+                        <View style={styles.kycDetailRow}>
+                          <Text style={styles.kycDetailLabel}>Aadhaar:</Text>
+                          <Text style={styles.kycDetailValue}>XXXX XXXX {userData.kycData.aadhaarNumber.slice(-4)}</Text>
+                        </View>
+                      )}
+                      {userData.kycData.panNumber && (
+                        <View style={styles.kycDetailRow}>
+                          <Text style={styles.kycDetailLabel}>PAN:</Text>
+                          <Text style={styles.kycDetailValue}>{userData.kycData.panNumber}</Text>
+                        </View>
+                      )}
+                    </>
+                  )}
+                </View>
+              )}
             </View>
           )}
+
+
 
           {/* Save Button */}
           <TouchableOpacity style={[styles.saveBtn, saving && styles.saveBtnDisabled]} onPress={handleSave} disabled={saving}>
@@ -359,6 +332,15 @@ export default function ProfileScreen() {
 
           {/* Support & Legal Links */}
           <View style={styles.linksSection}>
+            <TouchableOpacity 
+              style={styles.linkBtn}
+              onPress={() => navigation.navigate('WalletScreen')}
+            >
+              <Ionicons name="wallet-outline" size={20} color="#10b981" />
+              <Text style={styles.linkText}>My Wallet</Text>
+              <Ionicons name="chevron-forward" size={18} color={C.textMuted} />
+            </TouchableOpacity>
+
             <TouchableOpacity 
               style={styles.linkBtn}
               onPress={() => navigation.navigate('SupportScreen')}
@@ -415,12 +397,9 @@ const styles = StyleSheet.create({
   centered: { flex: 1, alignItems: 'center', justifyContent: 'center' },
 
   profileHeader: { alignItems: 'center', marginBottom: 28 },
-  photoWrap: { width: 100, height: 100, borderRadius: 50, marginBottom: 14, position: 'relative' },
-  photo: { width: 100, height: 100, borderRadius: 50 },
+  photoWrap: { width: 100, height: 100, borderRadius: 50, marginBottom: 14 },
   photoPlaceholder: { width: 100, height: 100, borderRadius: 50, alignItems: 'center', justifyContent: 'center', borderWidth: 2 },
   photoInitial: { fontSize: 40, fontWeight: '800' },
-  photoOverlay: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(0,0,0,0.5)', borderRadius: 50, alignItems: 'center', justifyContent: 'center' },
-  editPhotoBtn: { position: 'absolute', bottom: 2, right: 2, width: 28, height: 28, borderRadius: 14, backgroundColor: C.primary, alignItems: 'center', justifyContent: 'center', borderWidth: 2, borderColor: C.bg },
   profileName: { fontSize: 22, fontWeight: '800', color: C.textPrimary, marginBottom: 4 },
   profileEmail: { fontSize: 13, color: C.textMuted, marginBottom: 12 },
   badgesRow: { flexDirection: 'row', gap: 8, alignItems: 'center' },
@@ -431,6 +410,7 @@ const styles = StyleSheet.create({
 
   section: { backgroundColor: C.surface, borderRadius: R.xl, padding: 18, marginBottom: 16, borderWidth: 1, borderColor: C.border, ...S.card },
   sectionTitle: { fontSize: 13, fontWeight: '700', color: C.textSecondary, textTransform: 'uppercase', letterSpacing: 0.6, marginBottom: 16 },
+  sectionHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 },
 
   fieldGroup: { marginBottom: 14 },
   label: { fontSize: 13, fontWeight: '600', color: C.textSecondary, marginBottom: 6 },
@@ -448,14 +428,16 @@ const styles = StyleSheet.create({
   capBadge: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 12, paddingVertical: 7, borderRadius: 20, borderWidth: 1 },
   capText: { fontSize: 12, fontWeight: '600' },
 
-  kycStatusBox: { flexDirection: 'row', alignItems: 'center', gap: 8, borderRadius: R.md, padding: 12, marginBottom: 14, borderWidth: 1 },
-  kycStatusText: { fontSize: 13, fontWeight: '700' },
-  kycRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 12, borderTopWidth: 1, borderTopColor: C.border },
-  kycDocLabel: { fontSize: 14, fontWeight: '600', color: C.textPrimary },
-  kycDocStatus: { fontSize: 12, marginTop: 2 },
-  kycUploadBtn: { backgroundColor: C.primaryLight, borderRadius: R.md, paddingHorizontal: 14, paddingVertical: 8, borderWidth: 1, borderColor: C.primary },
-  kycUploadBtnDisabled: { opacity: 0.4 },
-  kycUploadText: { color: C.primary, fontSize: 13, fontWeight: '700' },
+  kycStatusBox: { flexDirection: 'row', alignItems: 'center', gap: 12, borderRadius: R.md, padding: 14, marginBottom: 12, borderWidth: 1.5 },
+  kycStatusTitle: { fontSize: 15, fontWeight: '700', marginBottom: 2 },
+  kycStatusDesc: { fontSize: 12, color: C.textMuted },
+  kycActionBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, backgroundColor: C.primaryLight, borderRadius: R.md, paddingVertical: 12, borderWidth: 1.5, borderColor: C.primary },
+  kycActionText: { color: C.primary, fontSize: 14, fontWeight: '700' },
+  kycDetailsBox: { backgroundColor: C.surfaceAlt, borderRadius: R.md, padding: 12, marginTop: 12 },
+  kycDetailsTitle: { fontSize: 12, fontWeight: '700', color: C.textSecondary, textTransform: 'uppercase', letterSpacing: 0.5, marginBottom: 10 },
+  kycDetailRow: { flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 6 },
+  kycDetailLabel: { fontSize: 13, color: C.textMuted },
+  kycDetailValue: { fontSize: 13, fontWeight: '600', color: C.textPrimary },
 
   saveBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, backgroundColor: C.primary, borderRadius: R.lg, paddingVertical: 15, marginBottom: 12, ...S.btn },
   saveBtnDisabled: { opacity: 0.6 },

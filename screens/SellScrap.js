@@ -1,11 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import {
-  View, Text, ScrollView, TouchableOpacity, StyleSheet,
-  SafeAreaView, StatusBar, ActivityIndicator, Alert, TextInput,
+  View, Text, ScrollView, TouchableOpacity, StyleSheet, StatusBar, ActivityIndicator, Alert, TextInput,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import { collection, getDocs, query, where } from 'firebase/firestore';
-import { db } from '../firebase';
+import { collection, getDocs, query, where, doc, getDoc } from 'firebase/firestore';
+import { db, auth } from '../firebase';
 import { C, S, R } from '../theme';
 
 export default function SellScrap({ navigation }) {
@@ -13,32 +13,61 @@ export default function SellScrap({ navigation }) {
   const [filtered, setFiltered] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
+  const [kycStatus, setKycStatus] = useState(null);
+  const [checkingKyc, setCheckingKyc] = useState(true);
 
   useEffect(() => {
-    const fetch = async () => {
-      try {
-        const agSnap = await getDocs(query(collection(db, 'users'), where('entityType', '==', 'agency'), where('isActive', '==', true)));
-        const ratesSnap = await getDocs(collection(db, 'scrap_rates'));
-        const ratesByAgency = {};
-        ratesSnap.docs.forEach(d => {
-          const r = d.data();
-          if (!ratesByAgency[r.agencyId]) ratesByAgency[r.agencyId] = [];
-          ratesByAgency[r.agencyId].push({ materialName: r.materialName, pricePerKg: Number(r.pricePerKg) || 0 });
-        });
-        const list = agSnap.docs
-          .map(d => ({ id: d.id, ...d.data(), rates: ratesByAgency[d.id] || [] }))
-          .filter(a => a.rates.length > 0)
-          .sort((a, b) => (a.businessName || '').localeCompare(b.businessName || ''));
-        setAgencies(list);
-        setFiltered(list);
-      } catch (e) {
-        Alert.alert('Error', 'Failed to load agencies.');
-      } finally {
-        setLoading(false);
-      }
-    };
-    fetch();
+    checkKYCStatus();
   }, []);
+
+  const checkKYCStatus = async () => {
+    try {
+      const userDoc = await getDoc(doc(db, 'users', auth.currentUser.uid));
+      if (userDoc.exists()) {
+        const status = userDoc.data().kycStatus;
+        setKycStatus(status);
+        
+        if (status !== 'approved') {
+          setCheckingKyc(false);
+          return;
+        }
+      }
+    } catch (error) {
+      console.error('Error checking KYC:', error);
+    }
+    setCheckingKyc(false);
+    fetchAgencies();
+  };
+
+  const fetchAgencies = async () => {
+    try {
+      const agSnap = await getDocs(
+        query(
+          collection(db, 'users'),
+          where('entityType', '==', 'agency'),
+          where('isActive', '==', true),
+          where('kycStatus', '==', 'approved')
+        )
+      );
+      const ratesSnap = await getDocs(collection(db, 'scrap_rates'));
+      const ratesByAgency = {};
+      ratesSnap.docs.forEach(d => {
+        const r = d.data();
+        if (!ratesByAgency[r.agencyId]) ratesByAgency[r.agencyId] = [];
+        ratesByAgency[r.agencyId].push({ materialName: r.materialName, pricePerKg: Number(r.pricePerKg) || 0 });
+      });
+      const list = agSnap.docs
+        .map(d => ({ id: d.id, ...d.data(), rates: ratesByAgency[d.id] || [] }))
+        .filter(a => a.rates.length > 0)
+        .sort((a, b) => (a.businessName || '').localeCompare(b.businessName || ''));
+      setAgencies(list);
+      setFiltered(list);
+    } catch (e) {
+      Alert.alert('Error', 'Failed to load agencies.');
+    } finally {
+      setLoading(false);
+    }
+  };
 
   useEffect(() => {
     if (!search.trim()) { setFiltered(agencies); return; }
@@ -49,6 +78,51 @@ export default function SellScrap({ navigation }) {
       a.rates?.some(r => r.materialName?.toLowerCase().includes(q))
     ));
   }, [search, agencies]);
+
+  if (checkingKyc) return (
+    <SafeAreaView style={styles.container}>
+      <StatusBar barStyle="dark-content" backgroundColor={C.bg} />
+      <View style={styles.centered}>
+        <ActivityIndicator size="large" color={C.primary} />
+        <Text style={styles.loadingText}>Checking KYC status...</Text>
+      </View>
+    </SafeAreaView>
+  );
+
+  if (kycStatus !== 'approved') return (
+    <SafeAreaView style={styles.container}>
+      <StatusBar barStyle="dark-content" backgroundColor={C.bg} />
+      <View style={styles.kycBlockContainer}>
+        <View style={styles.kycBlockContent}>
+          <Ionicons 
+            name={kycStatus === 'pending' ? 'time-outline' : kycStatus === 'rejected' ? 'close-circle-outline' : 'shield-outline'} 
+            size={64} 
+            color={kycStatus === 'pending' ? C.warning : kycStatus === 'rejected' ? C.danger : C.textMuted} 
+          />
+          <Text style={styles.kycBlockTitle}>KYC Verification Required</Text>
+          <Text style={styles.kycBlockText}>
+            {kycStatus === 'not_submitted' && 'Complete KYC verification to sell scrap'}
+            {kycStatus === 'pending' && 'Your KYC is under review by admin. You can sell once approved.'}
+            {kycStatus === 'rejected' && 'Your KYC was rejected. Please resubmit with correct details.'}
+          </Text>
+          <TouchableOpacity 
+            style={styles.kycBlockButton}
+            onPress={() => {
+              if (kycStatus === 'pending') {
+                navigation.goBack();
+              } else {
+                navigation.navigate('KYCVerification');
+              }
+            }}
+          >
+            <Text style={styles.kycBlockButtonText}>
+              {kycStatus === 'pending' ? 'Go Back' : kycStatus === 'rejected' ? 'Resubmit KYC' : 'Complete KYC'}
+            </Text>
+          </TouchableOpacity>
+        </View>
+      </View>
+    </SafeAreaView>
+  );
 
   if (loading) return (
     <SafeAreaView style={styles.container}>
@@ -116,8 +190,16 @@ export default function SellScrap({ navigation }) {
                 )}
               </View>
 
-              {/* Category */}
-              {agency.businessCategory ? (
+              {/* Category / Dealer Types */}
+              {agency.dealerTypes?.length > 0 ? (
+                <View style={styles.dealerTagsRow}>
+                  {agency.dealerTypes.map((dt, i) => (
+                    <View key={i} style={styles.dealerTag}>
+                      <Text style={styles.dealerTagText}>{dt.replace(/_/g, ' ').replace('dealer', '').trim()}</Text>
+                    </View>
+                  ))}
+                </View>
+              ) : agency.businessCategory ? (
                 <View style={styles.categoryChip}>
                   <Ionicons name="pricetag-outline" size={12} color={C.primary} />
                   <Text style={styles.categoryText}>{agency.businessCategory}</Text>
@@ -185,6 +267,13 @@ const styles = StyleSheet.create({
   emptyTitle: { fontSize: 18, fontWeight: '700', color: C.textPrimary },
   emptySub: { fontSize: 14, color: C.textMuted, textAlign: 'center' },
 
+  kycBlockContainer: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 20 },
+  kycBlockContent: { alignItems: 'center', backgroundColor: C.surface, borderRadius: R.xl, padding: 32, borderWidth: 1, borderColor: C.border, ...S.cardMd },
+  kycBlockTitle: { color: C.textPrimary, fontSize: 22, fontWeight: '700', marginTop: 20, marginBottom: 12, textAlign: 'center' },
+  kycBlockText: { color: C.textMuted, fontSize: 15, textAlign: 'center', marginBottom: 24, lineHeight: 22 },
+  kycBlockButton: { backgroundColor: C.primary, borderRadius: R.lg, paddingVertical: 14, paddingHorizontal: 32, ...S.btn },
+  kycBlockButtonText: { color: '#fff', fontSize: 16, fontWeight: '700' },
+
   card: { backgroundColor: C.surface, borderRadius: R.xl, padding: 16, borderWidth: 1, borderColor: C.border, ...S.cardMd },
   cardHeader: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 10 },
   agencyIconBox: { width: 46, height: 46, borderRadius: 14, backgroundColor: C.primaryLight, alignItems: 'center', justifyContent: 'center' },
@@ -194,6 +283,13 @@ const styles = StyleSheet.create({
   locationText: { fontSize: 12, color: C.textMuted },
   minBadge: { backgroundColor: C.warningLight, borderRadius: 20, paddingHorizontal: 8, paddingVertical: 4, borderWidth: 1, borderColor: C.warningBorder },
   minBadgeText: { fontSize: 11, color: C.warning, fontWeight: '600' },
+
+  dealerTagsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 12 },
+  dealerTag: {
+    backgroundColor: C.primaryLight, borderRadius: 20,
+    paddingHorizontal: 10, paddingVertical: 4, borderWidth: 1, borderColor: C.primary + '40',
+  },
+  dealerTagText: { fontSize: 11, color: C.primary, fontWeight: '700', textTransform: 'capitalize' },
 
   categoryChip: { flexDirection: 'row', alignItems: 'center', gap: 4, alignSelf: 'flex-start', backgroundColor: C.primaryLight, borderRadius: 20, paddingHorizontal: 10, paddingVertical: 4, marginBottom: 12 },
   categoryText: { fontSize: 11, color: C.primary, fontWeight: '600' },

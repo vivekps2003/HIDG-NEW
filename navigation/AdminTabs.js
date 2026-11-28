@@ -8,6 +8,7 @@ import AdminOrders from '../screens/AdminOrders';
 import AdminKYC from '../screens/AdminKYC';
 import AdminSupportTicketsScreen from '../screens/AdminSupportTicketsScreen';
 import AdminComplaintsScreen from '../screens/AdminComplaintsScreen';
+import AdminSettings from '../screens/AdminSettings';
 
 const Tab = createBottomTabNavigator();
 
@@ -41,11 +42,12 @@ export default function AdminTabs() {
         },
         tabBarIcon: ({ focused, color, size }) => {
           const icons = {
-            Dashboard: focused ? 'grid'         : 'grid-outline',
-            Users:     focused ? 'people'        : 'people-outline',
-            Orders:    focused ? 'cube'          : 'cube-outline',
-            Support:   focused ? 'help-circle'   : 'help-circle-outline',
-            Complaints: focused ? 'alert-circle' : 'alert-circle-outline',
+            Dashboard:  focused ? 'grid'         : 'grid-outline',
+            Users:      focused ? 'people'        : 'people-outline',
+            Orders:     focused ? 'cube'          : 'cube-outline',
+            Support:    focused ? 'help-circle'   : 'help-circle-outline',
+            Complaints: focused ? 'alert-circle'  : 'alert-circle-outline',
+            Settings:   focused ? 'settings'      : 'settings-outline',
           };
           return <Ionicons name={icons[route.name] || 'help-circle'} size={22} color={color} />;
         },
@@ -56,6 +58,7 @@ export default function AdminTabs() {
       <Tab.Screen name="Orders"    component={AdminOrders} />
       <Tab.Screen name="Support"   component={AdminSupportTicketsScreen} />
       <Tab.Screen name="Complaints" component={AdminComplaintsScreen} />
+      <Tab.Screen name="Settings"  component={AdminSettings} />
     </Tab.Navigator>
   );
 }

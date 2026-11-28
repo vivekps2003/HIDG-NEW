@@ -1,11 +1,11 @@
-import { useState } from 'react';
+import { useState, useRef } from 'react';
 import {
   View, Text, TextInput, TouchableOpacity, Alert,
   KeyboardAvoidingView, Platform, ScrollView,
   ActivityIndicator, StyleSheet, StatusBar,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { signInWithEmailAndPassword } from 'firebase/auth';
+import { signInWithEmailAndPassword, sendPasswordResetEmail } from 'firebase/auth';
 import { auth } from '../firebase';
 import { C, S, R } from '../theme';
 
@@ -15,28 +15,73 @@ export default function LoginScreen({ navigation }) {
   const [loading, setLoading] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [focusedField, setFocusedField] = useState(null);
+  const failedAttempts = useRef(0);
+  const lockoutUntil = useRef(null);
 
   const handleLogin = async () => {
     if (!email.trim() || !password.trim()) {
       Alert.alert('Missing Fields', 'Please enter email and password');
       return;
     }
+    if (lockoutUntil.current && Date.now() < lockoutUntil.current) {
+      const secsLeft = Math.ceil((lockoutUntil.current - Date.now()) / 1000);
+      Alert.alert('Too Many Attempts', `Try again in ${secsLeft} seconds.`);
+      return;
+    }
     try {
       setLoading(true);
       await signInWithEmailAndPassword(auth, email.trim().toLowerCase(), password);
+      failedAttempts.current = 0;
+      lockoutUntil.current = null;
       navigation.replace('HomeRouter');
     } catch (error) {
-      const msgs = {
-        'auth/user-not-found': 'No account found with this email',
-        'auth/wrong-password': 'Incorrect password',
-        'auth/invalid-email': 'Invalid email format',
-        'auth/user-disabled': 'This account has been disabled',
-        'auth/invalid-credential': 'Invalid email or password',
-      };
-      Alert.alert('Login Failed', msgs[error.code] || error.message);
+      failedAttempts.current += 1;
+      if (failedAttempts.current >= 5) {
+        lockoutUntil.current = Date.now() + 30 * 1000;
+        failedAttempts.current = 0;
+        Alert.alert('Too Many Attempts', 'Too many failed attempts. Try again in 30 seconds.');
+      } else {
+        const msgs = {
+          'auth/user-not-found': 'No account found with this email',
+          'auth/wrong-password': 'Incorrect password',
+          'auth/invalid-email': 'Invalid email format',
+          'auth/user-disabled': 'This account has been disabled',
+          'auth/invalid-credential': 'Invalid email or password',
+        };
+        Alert.alert('Login Failed', msgs[error.code] || error.message);
+      }
     } finally {
       setLoading(false);
     }
+  };
+
+  const handleForgotPassword = () => {
+    if (!email.trim()) {
+      Alert.alert('Enter Email', 'Type your email address above, then tap Forgot Password.');
+      return;
+    }
+    Alert.alert(
+      'Reset Password',
+      `Send a reset link to ${email.trim().toLowerCase()}?`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Send',
+          onPress: async () => {
+            try {
+              await sendPasswordResetEmail(auth, email.trim().toLowerCase());
+              Alert.alert('Email Sent', 'Check your inbox for the password reset link.');
+            } catch (error) {
+              const msgs = {
+                'auth/user-not-found': 'No account found with this email.',
+                'auth/invalid-email': 'Invalid email format.',
+              };
+              Alert.alert('Error', msgs[error.code] || error.message);
+            }
+          },
+        },
+      ]
+    );
   };
 
   const inputStyle = (field) => [
@@ -110,7 +155,7 @@ export default function LoginScreen({ navigation }) {
             </View>
           </View>
 
-          <TouchableOpacity style={styles.forgotBtn} onPress={() => Alert.alert('Coming Soon', 'Password reset coming soon.')}>
+          <TouchableOpacity style={styles.forgotBtn} onPress={handleForgotPassword}>
             <Text style={styles.forgotText}>Forgot password?</Text>
           </TouchableOpacity>
 
@@ -142,14 +187,6 @@ export default function LoginScreen({ navigation }) {
             <Text style={styles.outlineBtnText}>Create an Account</Text>
           </TouchableOpacity>
 
-          {/* Debug Account Button */}
-          <TouchableOpacity
-            style={styles.debugBtn}
-            onPress={() => navigation.navigate('AccountDebugScreen')}
-          >
-            <Ionicons name="bug-outline" size={16} color="#6b7280" />
-            <Text style={styles.debugBtnText}>Check Account Type</Text>
-          </TouchableOpacity>
         </View>
 
         <Text style={styles.footer}>♻️ Convert your waste to value</Text>
@@ -207,11 +244,6 @@ const styles = StyleSheet.create({
   },
   outlineBtnText: { color: C.primary, fontSize: 15, fontWeight: '700' },
 
-  debugBtn: {
-    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6,
-    marginTop: 12, paddingVertical: 10,
-  },
-  debugBtnText: { color: '#6b7280', fontSize: 13, fontWeight: '600' },
 
   footer: { textAlign: 'center', color: C.textMuted, fontSize: 13, marginTop: 28 },
 });

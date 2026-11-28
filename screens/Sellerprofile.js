@@ -9,13 +9,12 @@ import {
   ScrollView,
   TouchableOpacity,
   StyleSheet,
-  SafeAreaView,
   StatusBar,
   ActivityIndicator,
   Alert,
   RefreshControl,
-  Image,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import { signOut } from 'firebase/auth';
@@ -28,7 +27,7 @@ import {
   orderBy,
 } from 'firebase/firestore';
 
-import { auth, db } from '../firebase'; // Correct path for screens/ folder
+import { auth, db } from '../firebase';
 
 const formatDate = (timestamp) => {
   if (!timestamp) return 'N/A';
@@ -148,10 +147,7 @@ export default function SellerProfile({ navigation }) {
   };
 
   const handleEditProfile = () => {
-    Alert.alert(
-      'Coming Soon',
-      'Edit Profile feature is under development.\n\nYou will be able to update name, phone, and profile photo soon.'
-    );
+    navigation.navigate('EditSellerProfile');
   };
 
   const onRefresh = async () => {
@@ -207,7 +203,7 @@ export default function SellerProfile({ navigation }) {
         <View style={styles.profileHeader}>
           <View style={styles.avatarContainer}>
             <View style={styles.avatar}>
-              <Ionicons name="person" size={70} color="#64748b" />
+              <Text style={styles.avatarInitial}>{(userProfile.name || 'S').charAt(0).toUpperCase()}</Text>
             </View>
             <View style={styles.onlineBadge} />
           </View>
@@ -364,6 +360,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     borderWidth: 4,
     borderColor: '#334155',
+  },
+  avatarInitial: {
+    fontSize: 50,
+    fontWeight: '800',
+    color: '#3b82f6',
   },
   onlineBadge: {
     position: 'absolute',

@@ -1,8 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import {
-  View, Text, ScrollView, TouchableOpacity, StyleSheet,
-  SafeAreaView, StatusBar, ActivityIndicator, Alert,
+  View, Text, ScrollView, TouchableOpacity, StyleSheet, StatusBar, ActivityIndicator, Alert,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { auth, db } from '../firebase';
 import { collection, query, where, getDocs, doc, getDoc, orderBy, limit } from 'firebase/firestore';
@@ -31,7 +31,7 @@ const STATUS = {
 export default function SellerHome({ navigation }) {
   const [seller, setSeller] = useState({ name: '', location: '' });
   const [agencies, setAgencies] = useState([]);
-  const [nearestAgency, setNearestAgency] = useState(null);
+  const [bestAgency, setBestAgency] = useState(null);
   const [recentOrders, setRecentOrders] = useState([]);
   const [loading, setLoading] = useState(true);
 
@@ -42,59 +42,98 @@ export default function SellerHome({ navigation }) {
         const uid = auth.currentUser.uid;
         const userDoc = await getDoc(doc(db, 'users', uid));
         let sellerLat, sellerLon;
+
         if (userDoc.exists()) {
           const d = userDoc.data();
-          sellerLat = d.latitude; sellerLon = d.longitude;
-          setSeller({ name: d.name || 'Seller', location: d.location || '', latitude: d.latitude, longitude: d.longitude });
+          sellerLat = d.latitude;
+          sellerLon = d.longitude;
+          setSeller({
+            name: d.name || 'Seller',
+            location: d.location || '',
+            latitude: d.latitude,
+            longitude: d.longitude,
+          });
         }
-        const agSnap = await getDocs(query(collection(db, 'users'), where('entityType', '==', 'agency'), where('isActive', '==', true)));
+
+        const agSnap = await getDocs(
+          query(
+            collection(db, 'users'),
+            where('entityType', '==', 'agency'),
+            where('isActive', '==', true),
+            where('kycStatus', '==', 'approved')
+          )
+        );
         const ratesSnap = await getDocs(collection(db, 'scrap_rates'));
         const ratesByAgency = {};
-        ratesSnap.docs.forEach(d => {
+
+        ratesSnap.docs.forEach((d) => {
           const r = d.data();
           if (!ratesByAgency[r.agencyId]) ratesByAgency[r.agencyId] = [];
-          ratesByAgency[r.agencyId].push(r);
+          ratesByAgency[r.agencyId].push({
+            ...r,
+            pricePerKg: Number(r.pricePerKg) || 0,
+          });
         });
-        const list = agSnap.docs.map(d => ({
-          id: d.id, ...d.data(),
-          rates: ratesByAgency[d.id] || [],
-          distance: getDistance(sellerLat, sellerLon, d.data().latitude, d.data().longitude),
-        })).sort((a, b) => a.distance - b.distance);
+
+        const list = agSnap.docs
+          .map((d) => {
+            const rates = (ratesByAgency[d.id] || [])
+              .sort((a, b) => (b.pricePerKg || 0) - (a.pricePerKg || 0));
+
+            return {
+              id: d.id,
+              ...d.data(),
+              rates,
+              topRate: rates[0]?.pricePerKg || 0,
+              topMaterial: rates[0]?.materialName || 'Rate',
+              distance: getDistance(sellerLat, sellerLon, d.data().latitude, d.data().longitude),
+            };
+          })
+          .filter((agency) => agency.rates.length > 0)
+          .sort((a, b) => (b.topRate || 0) - (a.topRate || 0));
+
         setAgencies(list);
-        setNearestAgency(list[0] || null);
-        const ordSnap = await getDocs(query(collection(db, 'orders'), where('sellerId', '==', uid), orderBy('createdAt', 'desc'), limit(5)));
-        setRecentOrders(ordSnap.docs.map(d => ({ id: d.id, ...d.data() })));
+        setBestAgency(list[0] || null);
+
+        const ordSnap = await getDocs(
+          query(collection(db, 'orders'), where('sellerId', '==', uid), orderBy('createdAt', 'desc'), limit(5))
+        );
+        setRecentOrders(ordSnap.docs.map((d) => ({ id: d.id, ...d.data() })));
       } catch (e) {
         console.error(e);
       } finally {
         setLoading(false);
       }
     };
+
     fetchAll();
   }, []);
 
   const getPrice = (mat) => {
-    const r = nearestAgency?.rates?.find(r => r.materialName?.toLowerCase() === mat.toLowerCase());
-    return r ? `₹${parseFloat(r.pricePerKg).toFixed(0)}` : '—';
+    const r = bestAgency?.rates?.find((item) => item.materialName?.toLowerCase() === mat.toLowerCase());
+    return r ? `₹${Number(r.pricePerKg || 0).toFixed(0)}` : '—';
   };
 
-  if (loading) return (
-    <SafeAreaView style={styles.container}>
-      <StatusBar barStyle="dark-content" backgroundColor={C.bg} />
-      <View style={styles.centered}><ActivityIndicator size="large" color={C.primary} /><Text style={styles.loadingText}>Loading...</Text></View>
-    </SafeAreaView>
-  );
+  if (loading) {
+    return (
+      <SafeAreaView style={styles.container}>
+        <StatusBar barStyle="dark-content" backgroundColor={C.bg} />
+        <View style={styles.centered}>
+          <ActivityIndicator size="large" color={C.primary} />
+          <Text style={styles.loadingText}>Loading marketplace...</Text>
+        </View>
+      </SafeAreaView>
+    );
+  }
 
   return (
     <SafeAreaView style={styles.container}>
       <StatusBar barStyle="dark-content" backgroundColor={C.bg} />
       <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
-
-        {/* Header */}
         <View style={styles.header}>
           <View>
-            <Text style={styles.welcome}>Good day,</Text>
-            <Text style={styles.name}>{seller.name} 👋</Text>
+            <Text style={styles.welcome}>Welcome back</Text>
+            <Text style={styles.sellerName}>{seller.name || 'Seller'}</Text>
           </View>
           <TouchableOpacity style={styles.profileBtn} onPress={() => navigation.navigate('Profile')}>
             <View style={styles.avatar}>
@@ -103,32 +142,37 @@ export default function SellerHome({ navigation }) {
           </TouchableOpacity>
         </View>
 
-        {/* Action Buttons */}
-        <View style={styles.actionsRow}>
-          <TouchableOpacity style={styles.sellBtn} onPress={() => navigation.navigate('SellScrap')} activeOpacity={0.85}>
-            <View style={styles.sellBtnInner}>
-              <View style={styles.sellBtnIcon}><Ionicons name="storefront-outline" size={22} color="#fff" /></View>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.sellBtnTitle}>Sell Scrap</Text>
-                <Text style={styles.sellBtnSub}>Browse agencies & rates</Text>
-              </View>
-              <Ionicons name="arrow-forward" size={20} color="rgba(255,255,255,0.7)" />
+        <View style={styles.heroCard}>
+          <View style={styles.heroHeader}>
+            <View>
+              <Text style={styles.kicker}>Scrap marketplace</Text>
+              <Text style={styles.heroTitle}>Sell smarter</Text>
             </View>
-          </TouchableOpacity>
+            <View style={styles.payoutChip}>
+              <Text style={styles.payoutLabel}>Best offer</Text>
+              <Text style={styles.payoutValue}>{bestAgency ? `₹${Number(bestAgency.topRate || 0).toFixed(1)}/kg` : '—'}</Text>
+            </View>
+          </View>
 
-          <TouchableOpacity style={styles.scanBtn} onPress={() => navigation.navigate('Scan')} activeOpacity={0.85}>
-            <View style={styles.scanBtnIcon}><Ionicons name="scan-circle-outline" size={24} color={C.success} /></View>
-            <Text style={styles.scanBtnTitle}>AI Scan</Text>
-            <Text style={styles.scanBtnSub}>Identify waste</Text>
-          </TouchableOpacity>
+          <Text style={styles.heroText}>
+            {bestAgency ? `${bestAgency.businessName || 'Top agency'} is offering the highest rate today.` : 'No agency rates available right now.'}
+          </Text>
+
+          <View style={styles.heroActions}>
+            <TouchableOpacity style={styles.primaryBtn} onPress={() => navigation.navigate('SellScrap')} activeOpacity={0.9}>
+              <Ionicons name="arrow-forward-circle-outline" size={18} color="#fff" />
+              <Text style={styles.primaryBtnText}>Sell Scrap</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity style={styles.secondaryBtn} onPress={() => navigation.navigate('Orders')} activeOpacity={0.9}>
+              <Text style={styles.secondaryBtnText}>Orders</Text>
+            </TouchableOpacity>
+          </View>
         </View>
 
-        {/* Live Prices */}
         <View style={styles.section}>
-          <Text style={styles.sectionTitle}>
-            Live Rates {nearestAgency ? `· ${nearestAgency.businessName}` : ''}
-          </Text>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 12 }}>
+          <Text style={styles.sectionTitle}>Market snapshot</Text>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.marketRow}>
             {[
               { name: 'Cardboard', icon: 'cube-outline', color: '#F59E0B' },
               { name: 'Iron', icon: 'hammer-outline', color: '#6B7280' },
@@ -137,58 +181,97 @@ export default function SellerHome({ navigation }) {
               { name: 'Aluminium', icon: 'flash-outline', color: '#3B82F6' },
             ].map((m, i) => (
               <View key={i} style={styles.priceCard}>
-                <View style={[styles.priceIcon, { backgroundColor: m.color + '15' }]}>
-                  <Ionicons name={m.icon} size={20} color={m.color} />
+                <View style={[styles.priceIcon, { backgroundColor: `${m.color}20` }]}>
+                  <Ionicons name={m.icon} size={18} color={m.color} />
                 </View>
                 <Text style={styles.priceMat}>{m.name}</Text>
                 <Text style={styles.priceVal}>{getPrice(m.name)}</Text>
-                <Text style={styles.priceUnit}>/ kg</Text>
               </View>
             ))}
           </ScrollView>
         </View>
 
-        {/* Nearby Agencies */}
-        <View style={styles.section}>
-          <Text style={styles.sectionTitle}>Nearby Agencies</Text>
-          {agencies.length === 0
-            ? <Text style={styles.emptyText}>No active agencies found</Text>
-            : agencies.slice(0, 3).map((ag, i) => (
-              <TouchableOpacity key={i} style={styles.agencyCard} onPress={() => navigation.navigate('CreateOrder', { agency: ag })} activeOpacity={0.8}>
-                <View style={styles.agencyLeft}>
-                  <View style={styles.agencyIconBox}><Ionicons name="business-outline" size={18} color={C.primary} /></View>
-                  <View>
-                    <Text style={styles.agencyName}>{ag.businessName || 'Agency'}</Text>
-                    <Text style={styles.agencyDist}>
-                      {ag.distance < 999 ? `${ag.distance.toFixed(1)} km away` : ag.location || 'Nearby'}
-                    </Text>
-                  </View>
-                </View>
-                <Ionicons name="chevron-forward" size={18} color={C.textMuted} />
-              </TouchableOpacity>
-            ))
-          }
-        </View>
-
-        {/* Recent Orders */}
         <View style={styles.section}>
           <View style={styles.sectionRow}>
-            <Text style={styles.sectionTitle}>Recent Orders</Text>
+            <Text style={styles.sectionTitle}>Top agency</Text>
+            <TouchableOpacity onPress={() => navigation.navigate('SellScrap')}>
+              <Text style={styles.viewAll}>View all</Text>
+            </TouchableOpacity>
+          </View>
+
+          {bestAgency ? (
+            <View style={styles.bestAgencyCard}>
+              <View style={styles.bestAgencyInfo}>
+                <Text style={styles.agencyName}>{bestAgency.businessName || 'Agency'}</Text>
+                <Text style={styles.agencyDist}>{bestAgency.location || 'Location not specified'}</Text>
+              </View>
+              <View style={styles.bestAgencyRateBox}>
+                <Text style={styles.bestAgencyRateLabel}>{bestAgency.topMaterial}</Text>
+                <Text style={styles.bestAgencyRate}>₹{Number(bestAgency.topRate || 0).toFixed(1)}/kg</Text>
+              </View>
+            </View>
+          ) : (
+            <Text style={styles.emptyText}>No agency pricing available yet.</Text>
+          )}
+        </View>
+
+        <View style={styles.section}>
+          <View style={styles.sectionRow}>
+            <Text style={styles.sectionTitle}>Verified agencies</Text>
+            <TouchableOpacity onPress={() => navigation.navigate('SellScrap')}>
+              <Text style={styles.viewAll}>Browse</Text>
+            </TouchableOpacity>
+          </View>
+
+          {agencies.length === 0 ? (
+            <Text style={styles.emptyText}>No active agencies found.</Text>
+          ) : (
+            agencies.slice(0, 3).map((ag, i) => (
+              <TouchableOpacity
+                key={i}
+                style={styles.agencyCard}
+                onPress={() => navigation.navigate('CreateOrder', { agency: ag })}
+                activeOpacity={0.8}
+              >
+                <View style={styles.agencyInfo}>
+                  <View style={styles.agencyIconBox}>
+                    <Ionicons name="business-outline" size={18} color={C.primary} />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.agencyName}>{ag.businessName || 'Agency'}</Text>
+                    <Text style={styles.agencyDist}>{ag.location || 'Location not specified'}</Text>
+                  </View>
+                </View>
+
+                <View style={styles.agencyRateTag}>
+                  <Text style={styles.agencyRateTagText}>₹{Number(ag.topRate || 0).toFixed(1)}</Text>
+                </View>
+              </TouchableOpacity>
+            ))
+          )}
+        </View>
+
+        <View style={styles.section}>
+          <View style={styles.sectionRow}>
+            <Text style={styles.sectionTitle}>Recent orders</Text>
             <TouchableOpacity onPress={() => navigation.navigate('Orders')}>
               <Text style={styles.viewAll}>View all</Text>
             </TouchableOpacity>
           </View>
-          {recentOrders.length === 0
-            ? <Text style={styles.emptyText}>No orders yet. Start selling!</Text>
-            : recentOrders.map(order => {
+
+          {recentOrders.length === 0 ? (
+            <Text style={styles.emptyText}>No orders yet. Start selling to generate your first pickup.</Text>
+          ) : (
+            recentOrders.map((order) => {
               const st = STATUS[order.status] || STATUS.pending;
               return (
                 <View key={order.id} style={styles.orderCard}>
                   <View style={{ flex: 1 }}>
-                    <Text style={styles.orderMat}>{order.materials?.[0]?.materialName || 'Multiple'}</Text>
-                    <Text style={styles.orderKg}>{order.totalKg?.toFixed(1)} kg · {order.agencyName}</Text>
+                    <Text style={styles.orderMat}>{order.materials?.[0]?.materialName || 'Multiple materials'}</Text>
+                    <Text style={styles.orderKg}>{order.totalKg?.toFixed(1)} kg • {order.agencyName}</Text>
                   </View>
-                  <View style={{ alignItems: 'flex-end', gap: 4 }}>
+
+                  <View style={styles.orderMeta}>
                     <View style={[styles.statusBadge, { backgroundColor: st.bg }]}>
                       <Text style={[styles.statusText, { color: st.text }]}>{st.label}</Text>
                     </View>
@@ -197,10 +280,10 @@ export default function SellerHome({ navigation }) {
                 </View>
               );
             })
-          }
+          )}
         </View>
 
-        <View style={{ height: 100 }} />
+        <View style={{ height: 40 }} />
       </ScrollView>
     </SafeAreaView>
   );
@@ -208,61 +291,186 @@ export default function SellerHome({ navigation }) {
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: C.bg },
-  scroll: { paddingHorizontal: 20, paddingTop: 12 },
+  scroll: { paddingHorizontal: 20, paddingTop: 12, paddingBottom: 24 },
   centered: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12 },
   loadingText: { color: C.textMuted, fontSize: 15 },
 
-  header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 24 },
-  welcome: { fontSize: 13, color: C.textMuted, fontWeight: '500' },
-  name: { fontSize: 22, fontWeight: '800', color: C.textPrimary, marginTop: 2 },
+  header: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 18,
+  },
+  welcome: { fontSize: 12, color: C.textMuted, fontWeight: '600', textTransform: 'uppercase', letterSpacing: 0.8 },
+  sellerName: { fontSize: 26, fontWeight: '800', color: C.textPrimary, marginTop: 4 },
   profileBtn: {},
-  avatar: { width: 44, height: 44, borderRadius: 22, backgroundColor: C.primaryLight, alignItems: 'center', justifyContent: 'center', borderWidth: 2, borderColor: C.primary },
+  avatar: {
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    backgroundColor: C.primaryLight,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: C.primary,
+  },
   avatarText: { fontSize: 18, fontWeight: '800', color: C.primary },
 
-  actionsRow: { flexDirection: 'row', gap: 12, marginBottom: 28 },
-  sellBtn: { flex: 2, backgroundColor: C.primary, borderRadius: R.xl, padding: 16, ...S.btn },
-  sellBtnInner: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  sellBtnIcon: { width: 40, height: 40, borderRadius: 12, backgroundColor: 'rgba(255,255,255,0.2)', alignItems: 'center', justifyContent: 'center' },
-  sellBtnTitle: { color: '#fff', fontSize: 15, fontWeight: '700' },
-  sellBtnSub: { color: 'rgba(255,255,255,0.7)', fontSize: 11, marginTop: 2 },
-  scanBtn: { flex: 1, backgroundColor: C.successLight, borderRadius: R.xl, padding: 16, alignItems: 'center', borderWidth: 1, borderColor: C.successBorder, ...S.card },
-  scanBtnIcon: { marginBottom: 6 },
-  scanBtnTitle: { color: C.success, fontSize: 13, fontWeight: '700' },
-  scanBtnSub: { color: C.success, fontSize: 10, opacity: 0.7, marginTop: 2 },
+  heroCard: {
+    backgroundColor: C.surface,
+    borderRadius: R.xl,
+    padding: 18,
+    borderWidth: 1,
+    borderColor: C.border,
+    ...S.cardMd,
+  },
+  heroHeader: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: 12,
+  },
+  kicker: { fontSize: 11, color: C.textMuted, textTransform: 'uppercase', letterSpacing: 1 },
+  heroTitle: { fontSize: 24, fontWeight: '800', color: C.textPrimary, marginTop: 6 },
+  payoutChip: {
+    backgroundColor: C.primaryLight,
+    borderRadius: 12,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    minWidth: 110,
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: C.primary + '40',
+  },
+  payoutLabel: { fontSize: 10, color: C.textMuted, textTransform: 'uppercase' },
+  payoutValue: { fontSize: 16, fontWeight: '800', color: C.primary, marginTop: 2 },
+  heroText: { fontSize: 14, color: C.textSecondary, marginTop: 14, lineHeight: 20 },
+  heroActions: {
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: 18,
+  },
+  primaryBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: C.primary,
+    borderRadius: R.lg,
+    paddingVertical: 12,
+    ...S.btn,
+  },
+  primaryBtnText: { color: '#fff', fontSize: 15, fontWeight: '700' },
+  secondaryBtn: {
+    minWidth: 96,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: C.surfaceAlt,
+    borderRadius: R.lg,
+    paddingVertical: 12,
+    borderWidth: 1,
+    borderColor: C.border,
+  },
+  secondaryBtnText: { color: C.textPrimary, fontSize: 14, fontWeight: '700' },
 
-  section: { marginBottom: 28 },
-  sectionRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 },
+  section: { marginTop: 24 },
+  sectionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 12,
+  },
   sectionTitle: { fontSize: 16, fontWeight: '700', color: C.textPrimary },
-  viewAll: { fontSize: 13, color: C.primary, fontWeight: '600' },
+  viewAll: { fontSize: 12, color: C.primary, fontWeight: '700' },
   emptyText: { color: C.textMuted, fontSize: 14, fontStyle: 'italic', marginTop: 8 },
 
+  marketRow: { paddingRight: 8 },
   priceCard: {
-    backgroundColor: C.surface, borderRadius: R.lg, padding: 14, marginRight: 12,
-    alignItems: 'center', width: 100, borderWidth: 1, borderColor: C.border, ...S.card,
+    backgroundColor: C.surface,
+    borderRadius: R.lg,
+    padding: 12,
+    marginRight: 10,
+    width: 98,
+    borderWidth: 1,
+    borderColor: C.border,
+    alignItems: 'center',
   },
-  priceIcon: { width: 40, height: 40, borderRadius: 12, alignItems: 'center', justifyContent: 'center', marginBottom: 8 },
-  priceMat: { fontSize: 12, fontWeight: '600', color: C.textSecondary, marginBottom: 4, textAlign: 'center' },
+  priceIcon: { width: 36, height: 36, borderRadius: 10, alignItems: 'center', justifyContent: 'center', marginBottom: 8 },
+  priceMat: { fontSize: 11, fontWeight: '600', color: C.textSecondary, marginBottom: 6 },
   priceVal: { fontSize: 18, fontWeight: '800', color: C.textPrimary },
-  priceUnit: { fontSize: 11, color: C.textMuted },
+
+  bestAgencyCard: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    backgroundColor: C.surface,
+    borderRadius: R.lg,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: C.border,
+  },
+  bestAgencyInfo: { flex: 1 },
+  agencyName: { fontSize: 15, fontWeight: '700', color: C.textPrimary },
+  agencyDist: { fontSize: 12, color: C.textMuted, marginTop: 4 },
+  bestAgencyRateBox: {
+    alignItems: 'flex-end',
+    backgroundColor: C.primaryLight,
+    borderRadius: 12,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderWidth: 1,
+    borderColor: C.primary + '40',
+  },
+  bestAgencyRateLabel: { fontSize: 10, color: C.textMuted, textTransform: 'uppercase', letterSpacing: 0.5 },
+  bestAgencyRate: { fontSize: 16, fontWeight: '800', color: C.primary, marginTop: 2 },
 
   agencyCard: {
-    flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
-    backgroundColor: C.surface, borderRadius: R.lg, padding: 14, marginTop: 10,
-    borderWidth: 1, borderColor: C.border, ...S.card,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    backgroundColor: C.surface,
+    borderRadius: R.lg,
+    padding: 12,
+    marginTop: 10,
+    borderWidth: 1,
+    borderColor: C.border,
   },
-  agencyLeft: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  agencyIconBox: { width: 38, height: 38, borderRadius: 10, backgroundColor: C.primaryLight, alignItems: 'center', justifyContent: 'center' },
-  agencyName: { fontSize: 14, fontWeight: '600', color: C.textPrimary },
-  agencyDist: { fontSize: 12, color: C.textMuted, marginTop: 2 },
+  agencyInfo: { flexDirection: 'row', alignItems: 'center', flex: 1 },
+  agencyIconBox: {
+    width: 38,
+    height: 38,
+    borderRadius: 10,
+    backgroundColor: C.primaryLight,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 12,
+  },
+  agencyRateTag: {
+    backgroundColor: C.successLight,
+    borderRadius: 8,
+    paddingHorizontal: 8,
+    paddingVertical: 6,
+    borderWidth: 1,
+    borderColor: C.successBorder,
+  },
+  agencyRateTagText: { fontSize: 12, fontWeight: '700', color: C.success },
 
   orderCard: {
-    flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
-    backgroundColor: C.surface, borderRadius: R.lg, padding: 14, marginTop: 10,
-    borderWidth: 1, borderColor: C.border, ...S.card,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    backgroundColor: C.surface,
+    borderRadius: R.lg,
+    padding: 14,
+    marginTop: 10,
+    borderWidth: 1,
+    borderColor: C.border,
   },
-  orderMat: { fontSize: 14, fontWeight: '600', color: C.textPrimary },
-  orderKg: { fontSize: 12, color: C.textMuted, marginTop: 2 },
-  statusBadge: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 20 },
-  statusText: { fontSize: 11, fontWeight: '700' },
+  orderMat: { fontSize: 14, fontWeight: '700', color: C.textPrimary },
+  orderKg: { fontSize: 12, color: C.textMuted, marginTop: 4 },
+  orderMeta: { alignItems: 'flex-end', gap: 6 },
+  statusBadge: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: 20 },
+  statusText: { fontSize: 10, fontWeight: '700' },
   orderAmt: { fontSize: 14, fontWeight: '700', color: C.primary },
 });

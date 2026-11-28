@@ -1,31 +1,46 @@
 import React, { useState, useEffect } from 'react';
 import {
-  View, Text, FlatList, StyleSheet, SafeAreaView,
-  StatusBar, TouchableOpacity, ActivityIndicator, Alert,
+  View, Text, FlatList, StyleSheet,
+  StatusBar, TouchableOpacity, ActivityIndicator, Alert, Linking, Platform,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import DateTimePicker from '@react-native-community/datetimepicker';
 import { Ionicons } from '@expo/vector-icons';
+import * as FileSystem from 'expo-file-system';
+import * as Sharing from 'expo-sharing';
 import { auth, db } from '../firebase';
-import { collection, query, where, onSnapshot, orderBy, doc, updateDoc } from 'firebase/firestore';
+import { collection, query, where, onSnapshot, orderBy, doc, updateDoc, getDoc, serverTimestamp } from 'firebase/firestore';
 import { C, S, R } from '../theme';
 import { sendNotification, NotificationTemplates } from '../notificationHelper';
+import { canCancelOrder } from '../config/appConfig';
+import { cancelOrder } from '../utils/orderHelper';
 import NotificationBell from '../components/NotificationBell';
 
 const STATUS = {
-  pending:            { label: 'Pending',            bg: '#FEF3C7', text: '#92400E', icon: 'time-outline' },
-  pending_pickup:     { label: 'Pickup Req',         bg: '#EDE9FE', text: '#5B21B6', icon: 'bicycle-outline' },
-  accepted:           { label: 'Accepted',           bg: '#DBEAFE', text: '#1E40AF', icon: 'checkmark-circle-outline' },
-  commission_pending: { label: 'Review Commission',  bg: '#FED7AA', text: '#9A3412', icon: 'cash-outline' },
-  assigned:           { label: 'Agent Assigned',     bg: '#EDE9FE', text: '#5B21B6', icon: 'person-outline' },
-  in_progress:        { label: 'In Transit',         bg: '#CFFAFE', text: '#155E75', icon: 'car-outline' },
-  picked:             { label: 'Picked Up',          bg: '#D1FAE5', text: '#065F46', icon: 'cube-outline' },
-  picked_up:          { label: 'Picked Up',          bg: '#D1FAE5', text: '#065F46', icon: 'cube-outline' },
-  weight_verified:    { label: 'Verify Weight',      bg: '#FEF3C7', text: '#92400E', icon: 'scale-outline' },
-  visit_requested:    { label: 'Visit Requested',    bg: '#FED7AA', text: '#9A3412', icon: 'location-outline' },
-  verified:           { label: 'Verified',           bg: '#D1FAE5', text: '#065F46', icon: 'checkmark-done-outline' },
-  payment_received:   { label: 'Payment Processing', bg: '#CFFAFE', text: '#155E75', icon: 'wallet-outline' },
-  paid:               { label: 'Payment Done',       bg: '#CFFAFE', text: '#155E75', icon: 'wallet-outline' },
-  completed:          { label: 'Completed',          bg: '#D1FAE5', text: '#065F46', icon: 'ribbon-outline' },
-  rejected:           { label: 'Rejected',           bg: '#FEE2E2', text: '#991B1B', icon: 'close-circle-outline' },
+  pending:          { label: 'Pending',           bg: '#FEF3C7', text: '#92400E', icon: 'time-outline' },
+  accepted:         { label: 'Accepted',          bg: '#DBEAFE', text: '#1E40AF', icon: 'checkmark-circle-outline' },
+  picked_up:        { label: 'Picked Up',         bg: '#D1FAE5', text: '#065F46', icon: 'cube-outline' },
+  weight_verified:  { label: 'Verify Weight',     bg: '#FEF3C7', text: '#92400E', icon: 'scale-outline' },
+  verified:         { label: 'Awaiting Payment',  bg: '#FEF9C3', text: '#854D0E', icon: 'hourglass-outline' },
+  payment_received: { label: 'Payment Received',  bg: '#D1FAE5', text: '#065F46', icon: 'wallet-outline' },
+  completed:        { label: 'Completed',         bg: '#D1FAE5', text: '#065F46', icon: 'ribbon-outline' },
+  rejected:         { label: 'Rejected',          bg: '#FEE2E2', text: '#991B1B', icon: 'close-circle-outline' },
+};
+
+const openMaps = (lat, lng, label) => {
+  if (lat && lng) {
+    const url = Platform.OS === 'ios'
+      ? `maps://?daddr=${lat},${lng}&dirflg=d`
+      : `google.navigation:q=${lat},${lng}`;
+    Linking.openURL(url).catch(() =>
+      Linking.openURL(`https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}`)
+    );
+  } else if (label) {
+    const encoded = encodeURIComponent(label);
+    Linking.openURL(`https://www.google.com/maps/search/?api=1&query=${encoded}`);
+  } else {
+    Alert.alert('No Location', 'Location details not available for this order.');
+  }
 };
 
 const fmt = (ts) => {
@@ -33,17 +48,58 @@ const fmt = (ts) => {
   return ts.toDate().toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
 };
 
+const formatShortDate = (date) => {
+  if (!date) return 'Select date';
+  return new Date(date).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+};
+
+const toStartOfDay = (date) => {
+  const d = new Date(date);
+  d.setHours(0, 0, 0, 0);
+  return d;
+};
+
+const toEndOfDay = (date) => {
+  const d = new Date(date);
+  d.setHours(23, 59, 59, 999);
+  return d;
+};
+
+const getInitialDateRange = () => {
+  const to = new Date();
+  const from = new Date();
+  from.setDate(to.getDate() - 30);
+  return { from, to };
+};
+
 export default function SellerOrders({ navigation }) {
   const [orders, setOrders] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [partyProfiles, setPartyProfiles] = useState({});
+  const [fromDate, setFromDate] = useState(getInitialDateRange().from);
+  const [toDate, setToDate] = useState(getInitialDateRange().to);
+  const [showFromPicker, setShowFromPicker] = useState(false);
+  const [showToPicker, setShowToPicker] = useState(false);
 
   useEffect(() => {
     const uid = auth.currentUser?.uid;
     if (!uid) { setLoading(false); return; }
     const q = query(collection(db, 'orders'), where('sellerId', '==', uid), orderBy('createdAt', 'desc'));
-    const unsub = onSnapshot(q, snap => {
-      setOrders(snap.docs.map(d => ({ id: d.id, ...d.data() })));
+    const unsub = onSnapshot(q, async snap => {
+      const data = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+      setOrders(data);
       setLoading(false);
+      // Fetch agency profiles not yet cached
+      const ids = [...new Set(data.map(o => o.agencyId).filter(Boolean))];
+      const missing = ids.filter(id => !partyProfiles[id]);
+      if (missing.length > 0) {
+        const fetched = {};
+        await Promise.all(missing.map(async id => {
+          const snap = await getDoc(doc(db, 'users', id));
+          if (snap.exists()) fetched[id] = snap.data();
+        }));
+        setPartyProfiles(prev => ({ ...prev, ...fetched }));
+      }
     }, err => {
       Alert.alert('Error', err.message);
       setLoading(false);
@@ -51,48 +107,30 @@ export default function SellerOrders({ navigation }) {
     return () => unsub();
   }, []);
 
-  const handleAcceptWeight = async (order) => {
-    try {
-      await updateDoc(doc(db, 'orders', order.id), {
-        status: 'verified',
-        sellerVerifiedAt: new Date(),
-      });
-      
-      // Send notification to agency
-      if (order.agencyId) {
-        const notif = NotificationTemplates.weightAccepted(order.sellerName || 'Seller');
-        await sendNotification(order.agencyId, notif.type, notif.message, order.id);
-      }
-      
-      Alert.alert('Success', 'Weight accepted! Agency can now process payment.');
-    } catch (err) {
-      Alert.alert('Error', err.message);
-    }
-  };
-
-  const handleAcceptCommission = async (order) => {
+  const handleMarkPaymentReceived = async (order) => {
     Alert.alert(
-      'Accept Commission',
-      `Pickup commission: ₹${order.totalCommission}\n\nYour net payout: ₹${order.sellerNetAmount}\n\nAccept and allow pickup?`,
+      'Confirm Payment Received',
+      `Have you received the payment of ₹${order.estimatedAmount?.toLocaleString('en-IN')} from the dealer outside the app?`,
       [
-        { text: 'Cancel', style: 'cancel' },
+        { text: 'Not Yet', style: 'cancel' },
         {
-          text: 'Accept',
+          text: 'Yes, Received',
           onPress: async () => {
             try {
               await updateDoc(doc(db, 'orders', order.id), {
-                status: 'assigned',
-                commissionAcceptedAt: new Date(),
-                assignedAt: new Date(),
+                status: 'completed',
+                paymentReceivedAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
               });
-              
-              // Send notification to pickup agent
-              if (order.pickupAgentId) {
-                const notif = NotificationTemplates.offerAccepted(order.sellerName || 'Seller');
-                await sendNotification(order.pickupAgentId, notif.type, notif.message, order.id);
+              if (order.agencyId) {
+                await sendNotification(
+                  order.agencyId,
+                  'payment_received',
+                  `${order.sellerName || 'Seller'} confirmed payment received for Order #${order.id.slice(-6).toUpperCase()}`,
+                  order.id
+                );
               }
-              
-              Alert.alert('Success', 'Commission accepted! Pickup agent can now proceed.');
+              Alert.alert('Order Completed!', 'Payment confirmed. Order is now complete.');
             } catch (err) {
               Alert.alert('Error', err.message);
             }
@@ -102,33 +140,162 @@ export default function SellerOrders({ navigation }) {
     );
   };
 
+  const handleAcceptWeight = async (order) => {
+    try {
+      await updateDoc(doc(db, 'orders', order.id), {
+        status: 'verified',
+        sellerVerifiedAt: new Date(),
+      });
+      if (order.agencyId) {
+        const notif = NotificationTemplates.weightAccepted(order.sellerName || 'Seller');
+        await sendNotification(order.agencyId, notif.type, notif.message, order.id);
+      }
+      Alert.alert('Success', 'Weight accepted! Dealer can now process payment.');
+    } catch (err) {
+      Alert.alert('Error', err.message);
+    }
+  };
+
+  const handleCancelOrder = async (order) => {
+    if (!canCancelOrder(order)) {
+      Alert.alert('Cannot Cancel', 'This order cannot be cancelled at this stage.');
+      return;
+    }
+
+    Alert.alert(
+      'Cancel Order',
+      'Are you sure you want to cancel this order?',
+      [
+        { text: 'No', style: 'cancel' },
+        {
+          text: 'Yes, Cancel',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              await cancelOrder(order, auth.currentUser?.uid, 'Cancelled by seller');
+              Alert.alert('Success', 'Order cancelled successfully');
+            } catch (err) {
+              Alert.alert('Error', err.message || 'Failed to cancel order');
+            }
+          },
+        },
+      ]
+    );
+  };
+
+  const filteredOrders = orders.filter((order) => {
+    const createdAt = order.createdAt?.toDate ? order.createdAt.toDate() : new Date(order.createdAt || Date.now());
+    const start = toStartOfDay(fromDate);
+    const end = toEndOfDay(toDate);
+    return createdAt >= start && createdAt <= end;
+  });
+
+  const exportFilteredOrders = async () => {
+    if (!filteredOrders.length) {
+      Alert.alert('No data', 'There are no sales in the selected date range.');
+      return;
+    }
+
+    const header = ['Date', 'Agency', 'Material', 'Qty (kg)', 'Rate / kg', 'Amount'];
+    const rows = filteredOrders.flatMap((order) => {
+      const dateStr = order.createdAt?.toDate 
+        ? order.createdAt.toDate().toISOString().split('T')[0]
+        : new Date(order.createdAt || Date.now()).toISOString().split('T')[0];
+      const materials = order.materials || [];
+      if (!materials.length) {
+        return [[dateStr, order.agencyName || '', '', '', '', order.estimatedAmount || 0]];
+      }
+      return materials.map((mat) => [
+        dateStr,
+        order.agencyName || '',
+        mat.materialName || '',
+        Number(mat.quantityKg || 0),
+        Number(mat.pricePerKg || 0),
+        Number(mat.subtotal || 0),
+      ]);
+    });
+
+    const csv = [header, ...rows]
+      .map((row) => row.map((value) => `"${String(value ?? '').replace(/"/g, '""')}"`).join(','))
+      .join('\n');
+
+    const fileName = `seller-sales-${new Date().toISOString().slice(0, 10)}.csv`;
+    const fileUri = `${FileSystem.documentDirectory}${fileName}`;
+
+    try {
+      await FileSystem.writeAsStringAsync(fileUri, csv);
+      if (await Sharing.isAvailableAsync()) {
+        await Sharing.shareAsync(fileUri, { mimeType: 'text/csv', dialogTitle: 'Download sales report', UTI: 'public.comma-separated-values-text' });
+      } else {
+        Alert.alert('Export ready', `File saved to: ${fileUri}`);
+      }
+    } catch (error) {
+      Alert.alert('Export failed', 'Unable to generate the sales report.');
+      console.error(error);
+    }
+  };
+
   const renderOrder = ({ item }) => {
     const st = STATUS[item.status] || STATUS.pending;
-    const hasCommission = item.sellerNetAmount != null;
-    const needsVerification = item.status === 'weight_verified' || item.status === 'visit_requested';
-    const needsCommissionApproval = item.status === 'commission_pending';
-    const hasOffers = item.status === 'accepted';
+    const needsVerification = item.status === 'weight_verified';
+    const canCancel = canCancelOrder(item);
+    const agency = partyProfiles[item.agencyId];
 
     return (
-      <TouchableOpacity 
-        style={styles.card}
-        onPress={() => needsVerification && navigation.navigate('SellerVerificationScreen', { order: item })}
-        activeOpacity={needsVerification ? 0.7 : 1}
-      >
+      <View style={styles.card}>
         {/* Header */}
         <View style={styles.cardHeader}>
           <View style={styles.agencyRow}>
-            <View style={styles.agencyIcon}><Ionicons name="business-outline" size={16} color={C.primary} /></View>
-            <View>
-              <Text style={styles.agencyName}>{item.agencyName || 'Agency'}</Text>
+            <View style={styles.agencyIcon}>
+              <Text style={styles.agencyInitial}>{(item.agencyName || 'D')[0].toUpperCase()}</Text>
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.agencyName}>{item.agencyName || 'Dealer'}</Text>
+              {agency?.location && (
+                <View style={styles.infoLine}>
+                  <Ionicons name="location-outline" size={11} color={C.textMuted} />
+                  <Text style={styles.infoLineText}>{agency.location}</Text>
+                </View>
+              )}
+              {agency?.phone && (
+                <View style={styles.infoLine}>
+                  <Ionicons name="call-outline" size={11} color={C.textMuted} />
+                  <Text style={styles.infoLineText}>{agency.phone}</Text>
+                </View>
+              )}
+              {agency?.gstNumber && (
+                <View style={styles.infoLine}>
+                  <Ionicons name="document-text-outline" size={11} color={C.textMuted} />
+                  <Text style={styles.infoLineText}>GST: {agency.gstNumber}</Text>
+                </View>
+              )}
               <Text style={styles.orderDate}>{fmt(item.createdAt)}</Text>
             </View>
           </View>
-          <View style={[styles.statusBadge, { backgroundColor: st.bg }]}>
-            <Ionicons name={st.icon} size={11} color={st.text} />
-            <Text style={[styles.statusText, { color: st.text }]}>{st.label}</Text>
+          <View style={styles.headerRight}>
+            <View style={[styles.statusBadge, { backgroundColor: st.bg }]}>
+              <Ionicons name={st.icon} size={11} color={st.text} />
+              <Text style={[styles.statusText, { color: st.text }]}>{st.label}</Text>
+            </View>
+            {canCancel && (
+              <TouchableOpacity onPress={() => handleCancelOrder(item)} style={styles.cancelIconBtn}>
+                <Ionicons name="close-circle" size={20} color={C.danger} />
+              </TouchableOpacity>
+            )}
           </View>
         </View>
+
+        {/* Directions to agency */}
+        <TouchableOpacity
+          style={styles.directionsBtn}
+          onPress={() => openMaps(
+            agency?.latitude, agency?.longitude,
+            agency?.address || agency?.location || item.agencyName
+          )}
+        >
+          <Ionicons name="navigate" size={15} color="#fff" />
+          <Text style={styles.directionsBtnText}>Get Directions to Dealer</Text>
+        </TouchableOpacity>
 
         <View style={styles.divider} />
 
@@ -148,136 +315,72 @@ export default function SellerOrders({ navigation }) {
           <Text style={styles.summaryLabel}>Total Weight</Text>
           <Text style={styles.summaryValue}>{item.totalKg?.toFixed(1)} kg</Text>
         </View>
+        <View style={styles.summaryRow}>
+          <Text style={styles.summaryLabel}>Estimated Payout</Text>
+          <Text style={[styles.summaryValue, { color: C.primary, fontWeight: '700' }]}>
+            ₹{item.estimatedAmount?.toLocaleString('en-IN')}
+          </Text>
+        </View>
 
-        {hasCommission ? (
-          <>
-            <View style={styles.summaryRow}>
-              <Text style={styles.summaryLabel}>Gross Payout</Text>
-              <Text style={styles.summaryValue}>₹{item.estimatedAmount?.toLocaleString('en-IN')}</Text>
-            </View>
-            <View style={styles.commissionBox}>
-              <Ionicons name="remove-circle-outline" size={14} color={C.danger} />
-              <Text style={styles.commissionText}>
-                Pickup Commission (₹{item.commissionPerKg}/kg × {item.totalKg} kg)
-              </Text>
-              <Text style={styles.commissionAmt}>−₹{item.totalCommission}</Text>
-            </View>
-            <View style={[styles.summaryRow, styles.netRow]}>
-              <Text style={styles.netLabel}>Your Net Payout</Text>
-              <Text style={styles.netValue}>₹{item.sellerNetAmount?.toLocaleString('en-IN')}</Text>
-            </View>
-          </>
-        ) : (
-          <View style={styles.summaryRow}>
-            <Text style={styles.summaryLabel}>Estimated Payout</Text>
-            <Text style={[styles.summaryValue, { color: C.primary, fontWeight: '700' }]}>
-              ₹{item.estimatedAmount?.toLocaleString('en-IN')}
-            </Text>
-          </View>
-        )}
-
-        {/* Pickup agent info */}
-        {item.pickupAgentName && (
-          <View style={styles.agentBox}>
-            <Ionicons name="bicycle-outline" size={14} color={C.success} />
-            <Text style={styles.agentText}>Pickup by {item.pickupAgentName}</Text>
-          </View>
-        )}
-
-        {/* Pickup Offers Available */}
-        {hasOffers && (
-          <TouchableOpacity 
-            style={styles.viewOffersBtn}
-            onPress={() => navigation.navigate('PickupOffersForSeller', { order: item })}
+        {/* Track Order button for active orders */}
+        {['accepted', 'picked_up', 'weight_verified', 'verified'].includes(item.status) && (
+          <TouchableOpacity
+            style={styles.trackBtn}
+            onPress={() => navigation.navigate('OrderTracking', { order: item })}
           >
-            <Ionicons name="people" size={18} color="#fff" />
-            <Text style={styles.viewOffersText}>View Pickup Offers</Text>
+            <Ionicons name="navigate-outline" size={16} color="#fff" />
+            <Text style={styles.trackBtnText}>Track Order</Text>
           </TouchableOpacity>
-        )}
-
-        {/* Commission Approval */}
-        {needsCommissionApproval && (
-          <View style={styles.commissionApprovalBox}>
-            <View style={styles.commissionHeader}>
-              <Ionicons name="information-circle" size={18} color="#f59e0b" />
-              <Text style={styles.commissionTitle}>Pickup Commission Request</Text>
-            </View>
-            <View style={styles.commissionDetail}>
-              <Text style={styles.commissionLabel}>Pickup Agent:</Text>
-              <Text style={styles.commissionValue}>{item.pickupAgentName}</Text>
-            </View>
-            <View style={styles.commissionDetail}>
-              <Text style={styles.commissionLabel}>Commission:</Text>
-              <Text style={styles.commissionValue}>₹{item.commissionPerKg}/kg × {item.totalKg} kg = ₹{item.totalCommission}</Text>
-            </View>
-            <View style={styles.commissionDetail}>
-              <Text style={styles.commissionLabel}>Your Net Payout:</Text>
-              <Text style={[styles.commissionValue, { color: C.success, fontWeight: '700' }]}>₹{item.sellerNetAmount}</Text>
-            </View>
-            <TouchableOpacity 
-              style={styles.acceptCommissionBtn}
-              onPress={() => handleAcceptCommission(item)}
-            >
-              <Ionicons name="checkmark-circle" size={18} color="#fff" />
-              <Text style={styles.acceptCommissionText}>Accept Commission & Allow Pickup</Text>
-            </TouchableOpacity>
-          </View>
-        )}
-
-        {/* Pickup Agent Info */}
-        {item.pickupAgentId && (item.status === 'assigned' || item.status === 'in_progress' || item.status === 'picked_up') && (
-          <View style={styles.trackingBox}>
-            <View style={styles.agentBox}>
-              <Ionicons name="bicycle-outline" size={14} color={C.success} />
-              <Text style={styles.agentText}>Pickup by {item.pickupAgentName}</Text>
-            </View>
-            <TouchableOpacity 
-              style={styles.trackBtn}
-              onPress={() => navigation.navigate('OrderTracking', { order: item })}
-            >
-              <Ionicons name="location" size={14} color={C.primary} />
-              <Text style={styles.trackBtnText}>Track Pickup</Text>
-            </TouchableOpacity>
-          </View>
         )}
 
         {/* Weight Verification */}
         {needsVerification && (
-          <View>
-            {item.status === 'visit_requested' && (
-              <View style={styles.visitInfoBox}>
-                <Ionicons name="information-circle" size={16} color="#3b82f6" />
-                <Text style={styles.visitInfoText}>Visit agency to verify weight, then accept below</Text>
-              </View>
-            )}
-            <TouchableOpacity 
-              style={styles.acceptWeightBtn}
-              onPress={() => handleAcceptWeight(item)}
-            >
-              <Ionicons name="checkmark-circle" size={18} color="#fff" />
-              <Text style={styles.acceptWeightText}>Accept Weight</Text>
-            </TouchableOpacity>
-          </View>
+          <TouchableOpacity style={styles.acceptWeightBtn} onPress={() => handleAcceptWeight(item)}>
+            <Ionicons name="checkmark-circle" size={18} color="#fff" />
+            <Text style={styles.acceptWeightText}>Accept Weight & Confirm</Text>
+          </TouchableOpacity>
         )}
 
-        {/* Waiting for Payment */}
-        {(item.status === 'verified' || item.status === 'payment_received') && (
+        {/* Awaiting Payment — seller confirms they received cash/bank payment */}
+        {item.status === 'verified' && (
+          <>
+            <View style={styles.waitingBox}>
+              <Ionicons name="information-circle-outline" size={14} color="#1d4ed8" />
+              <Text style={[styles.waitingText, { color: '#1e3a8a' }]}>
+                Dealer will pay you directly (cash / bank). Tap below once received.
+              </Text>
+            </View>
+            <TouchableOpacity style={styles.paymentReceivedBtn} onPress={() => handleMarkPaymentReceived(item)}>
+              <Ionicons name="wallet" size={18} color="#fff" />
+              <Text style={styles.acceptWeightText}>Mark Payment Received</Text>
+            </TouchableOpacity>
+          </>
+        )}
+
+        {item.status === 'payment_received' && (
           <View style={styles.waitingBox}>
             <Ionicons name="hourglass-outline" size={14} color="#f59e0b" />
-            <Text style={styles.waitingText}>
-              {item.status === 'verified' ? 'Waiting for agency payment' : 'Payment processing...'}
-            </Text>
+            <Text style={styles.waitingText}>Payment processing...</Text>
           </View>
         )}
 
         {/* Completed */}
         {item.status === 'completed' && (
-          <View style={styles.completedBox}>
-            <Ionicons name="checkmark-circle" size={16} color={C.success} />
-            <Text style={styles.completedText}>Order completed successfully</Text>
-          </View>
+          <>
+            <View style={styles.completedBox}>
+              <Ionicons name="checkmark-circle" size={16} color={C.success} />
+              <Text style={styles.completedText}>Order completed · Payment received</Text>
+            </View>
+            <TouchableOpacity
+              style={styles.billBtn}
+              onPress={() => navigation.navigate('OrderBill', { order: item })}
+            >
+              <Ionicons name="receipt-outline" size={16} color={C.primary} />
+              <Text style={styles.billBtnText}>View / Share Invoice</Text>
+            </TouchableOpacity>
+          </>
         )}
-      </TouchableOpacity>
+      </View>
     );
   };
 
@@ -292,6 +395,51 @@ export default function SellerOrders({ navigation }) {
         <Text style={styles.headerTitle}>My Orders</Text>
         <NotificationBell navigation={navigation} iconColor={C.textPrimary} iconSize={24} />
       </View>
+
+      <View style={styles.filterRow}>
+        <View style={styles.dateBox}>
+          <Text style={styles.dateLabel}>From</Text>
+          <TouchableOpacity style={styles.dateInput} onPress={() => setShowFromPicker(true)}>
+            <Text style={styles.dateText}>{formatShortDate(fromDate)}</Text>
+          </TouchableOpacity>
+        </View>
+
+        <View style={styles.dateBox}>
+          <Text style={styles.dateLabel}>To</Text>
+          <TouchableOpacity style={styles.dateInput} onPress={() => setShowToPicker(true)}>
+            <Text style={styles.dateText}>{formatShortDate(toDate)}</Text>
+          </TouchableOpacity>
+        </View>
+
+        <TouchableOpacity style={styles.exportBtn} onPress={exportFilteredOrders}>
+          <Ionicons name="download-outline" size={16} color="#fff" />
+          <Text style={styles.exportBtnText}>Excel</Text>
+        </TouchableOpacity>
+      </View>
+
+      {showFromPicker && (
+        <DateTimePicker
+          value={fromDate}
+          mode="date"
+          display="default"
+          onChange={(event, selectedDate) => {
+            setShowFromPicker(false);
+            if (selectedDate) setFromDate(selectedDate);
+          }}
+        />
+      )}
+
+      {showToPicker && (
+        <DateTimePicker
+          value={toDate}
+          mode="date"
+          display="default"
+          onChange={(event, selectedDate) => {
+            setShowToPicker(false);
+            if (selectedDate) setToDate(selectedDate);
+          }}
+        />
+      )}
 
       {loading ? (
         <View style={styles.centered}>
@@ -309,7 +457,7 @@ export default function SellerOrders({ navigation }) {
         </View>
       ) : (
         <FlatList
-          data={orders}
+          data={filteredOrders}
           renderItem={renderOrder}
           keyExtractor={item => item.id}
           contentContainerStyle={styles.list}
@@ -329,6 +477,38 @@ const styles = StyleSheet.create({
   },
   backBtn: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
   headerTitle: { fontSize: 18, fontWeight: '700', color: C.textPrimary },
+  filterRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    backgroundColor: C.surface,
+    borderBottomWidth: 1,
+    borderBottomColor: C.border,
+  },
+  dateBox: { flex: 1 },
+  dateLabel: { fontSize: 11, color: C.textMuted, marginBottom: 4 },
+  dateInput: {
+    backgroundColor: C.surfaceAlt,
+    borderRadius: R.md,
+    borderWidth: 1,
+    borderColor: C.border,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+  },
+  dateText: { fontSize: 12, color: C.textPrimary, fontWeight: '600' },
+  exportBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: C.primary,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: R.md,
+  },
+  exportBtnText: { color: '#fff', fontSize: 12, fontWeight: '700' },
   list: { padding: 16, gap: 14, paddingBottom: 40 },
   centered: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, padding: 40 },
   loadingText: { color: C.textMuted, fontSize: 15 },
@@ -341,11 +521,16 @@ const styles = StyleSheet.create({
   card: { backgroundColor: C.surface, borderRadius: R.xl, padding: 16, borderWidth: 1, borderColor: C.border, ...S.card },
   cardHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 12 },
   agencyRow: { flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 },
-  agencyIcon: { width: 36, height: 36, borderRadius: 10, backgroundColor: C.primaryLight, alignItems: 'center', justifyContent: 'center' },
-  agencyName: { fontSize: 14, fontWeight: '700', color: C.textPrimary },
-  orderDate: { fontSize: 11, color: C.textMuted, marginTop: 2 },
+  agencyIcon: { width: 40, height: 40, borderRadius: 12, backgroundColor: C.primaryLight, alignItems: 'center', justifyContent: 'center' },
+  agencyInitial: { fontSize: 18, fontWeight: '800', color: C.primary },
+  agencyName: { fontSize: 15, fontWeight: '700', color: C.textPrimary },
+  infoLine: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 2 },
+  infoLineText: { fontSize: 11, color: C.textMuted, flex: 1 },
+  orderDate: { fontSize: 11, color: C.textMuted, marginTop: 3 },
+  headerRight: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   statusBadge: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 8, paddingVertical: 4, borderRadius: 20 },
   statusText: { fontSize: 11, fontWeight: '700' },
+  cancelIconBtn: { width: 28, height: 28, alignItems: 'center', justifyContent: 'center' },
 
   divider: { height: 1, backgroundColor: C.border, marginVertical: 10 },
 
@@ -384,47 +569,10 @@ const styles = StyleSheet.create({
   },
   completedText: { fontSize: 13, color: C.success, fontWeight: '600' },
 
-  commissionApprovalBox: {
-    backgroundColor: '#fef3c7', borderRadius: R.md, padding: 14,
-    marginTop: 12, borderWidth: 1, borderColor: '#fde68a',
-  },
-  commissionHeader: {
-    flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 10,
-  },
-  commissionTitle: {
-    fontSize: 14, color: '#92400e', fontWeight: '700',
-  },
-  commissionDetail: {
-    flexDirection: 'row', justifyContent: 'space-between', marginBottom: 6,
-  },
-  commissionLabel: {
-    fontSize: 13, color: '#78350f',
-  },
-  commissionValue: {
-    fontSize: 13, color: '#78350f', fontWeight: '600',
-  },
-  acceptCommissionBtn: {
-    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8,
-    backgroundColor: C.success, borderRadius: R.md, padding: 12,
-    marginTop: 10,
-  },
-  acceptCommissionText: { fontSize: 14, color: '#fff', fontWeight: '700' },
-
-  viewOffersBtn: {
-    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8,
-    backgroundColor: C.primary, borderRadius: R.md, padding: 14,
-    marginTop: 12,
-  },
-  viewOffersText: { fontSize: 15, color: '#fff', fontWeight: '700' },
-
-  trackingBox: {
-    backgroundColor: C.successLight, borderRadius: R.md, padding: 12,
-    marginTop: 12, borderWidth: 1, borderColor: C.successBorder,
-  },
   trackBtn: {
     flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6,
-    backgroundColor: C.primary, borderRadius: R.sm, padding: 10,
-    marginTop: 8,
+    backgroundColor: C.primary, borderRadius: R.md, padding: 12,
+    marginTop: 10,
   },
   trackBtnText: { fontSize: 13, color: '#fff', fontWeight: '700' },
 
@@ -432,6 +580,11 @@ const styles = StyleSheet.create({
     flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8,
     backgroundColor: C.success, borderRadius: R.md, padding: 14,
     marginTop: 12,
+  },
+  paymentReceivedBtn: {
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8,
+    backgroundColor: '#2563eb', borderRadius: R.md, padding: 14,
+    marginTop: 8,
   },
   acceptWeightText: { fontSize: 15, color: '#fff', fontWeight: '700' },
 
@@ -442,10 +595,16 @@ const styles = StyleSheet.create({
   },
   waitingText: { fontSize: 12, color: '#92400e', fontWeight: '600', textAlign: 'center' },
 
-  visitInfoBox: {
-    flexDirection: 'row', alignItems: 'center', gap: 6,
-    backgroundColor: '#dbeafe', borderRadius: R.md, padding: 10,
-    marginTop: 10, borderWidth: 1, borderColor: '#93c5fd',
+  billBtn: {
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6,
+    backgroundColor: C.primaryLight, borderRadius: R.md, padding: 11,
+    marginTop: 8, borderWidth: 1, borderColor: C.border,
   },
-  visitInfoText: { fontSize: 12, color: '#1e40af', fontWeight: '600', flex: 1 },
+  billBtnText: { fontSize: 13, color: C.primary, fontWeight: '700' },
+
+  directionsBtn: {
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6,
+    backgroundColor: '#0f766e', borderRadius: R.md, padding: 10, marginTop: 8,
+  },
+  directionsBtnText: { fontSize: 13, color: '#fff', fontWeight: '700' },
 });

@@ -1,8 +1,8 @@
 import React, { useState } from 'react';
 import {
-  View, Text, ScrollView, TouchableOpacity, StyleSheet,
-  SafeAreaView, StatusBar, Alert, ActivityIndicator,
+  View, Text, Image, ScrollView, TouchableOpacity, StyleSheet, StatusBar, Alert, ActivityIndicator,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { db } from '../firebase';
 import { doc, updateDoc, serverTimestamp } from 'firebase/firestore';
@@ -27,7 +27,8 @@ export default function SellerVerificationScreen({ route, navigation }) {
               await updateDoc(doc(db, 'orders', order.id), {
                 sellerVerified: true,
                 sellerVerifiedAt: serverTimestamp(),
-                status: 'verified',
+                status: 'completed',
+                completedAt: serverTimestamp(),
                 updatedAt: serverTimestamp(),
               });
               
@@ -37,7 +38,7 @@ export default function SellerVerificationScreen({ route, navigation }) {
                 await sendNotification(order.agencyId, notif.type, notif.message, order.id);
               }
               
-              Alert.alert('Success', 'Weight accepted! Agency will now process payment.', [
+              Alert.alert('Success', 'Weight accepted! Order completed.', [
                 { text: 'OK', onPress: () => navigation.goBack() }
               ]);
             } catch (e) {
@@ -153,6 +154,22 @@ export default function SellerVerificationScreen({ route, navigation }) {
             </View>
           )}
         </View>
+
+        {/* Weighbridge Receipt */}
+        {order.weighbridgeReceiptUrl && (
+          <View style={styles.card}>
+            <View style={styles.receiptHeader}>
+              <Ionicons name="shield-checkmark" size={18} color={C.success} />
+              <Text style={styles.cardTitle}>Weighbridge Receipt</Text>
+            </View>
+            <Text style={styles.receiptSub}>Photo uploaded by agency as proof of weight</Text>
+            <Image
+              source={{ uri: order.weighbridgeReceiptUrl }}
+              style={styles.receiptImage}
+              resizeMode="contain"
+            />
+          </View>
+        )}
 
         {/* Material Details */}
         <View style={styles.card}>
@@ -312,6 +329,13 @@ const styles = StyleSheet.create({
     gap: 6, backgroundColor: C.success, borderRadius: R.lg, paddingVertical: 14, ...S.btn,
   },
   acceptBtnText: { fontSize: 15, fontWeight: '700', color: '#fff' },
+
+  receiptHeader: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 4 },
+  receiptSub: { fontSize: 12, color: C.textMuted, marginBottom: 12 },
+  receiptImage: {
+    width: '100%', height: 220, borderRadius: R.lg,
+    backgroundColor: C.surfaceAlt, borderWidth: 1, borderColor: C.border,
+  },
 
   infoBox: {
     flexDirection: 'row', alignItems: 'flex-start', gap: 8,

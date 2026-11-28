@@ -1,36 +1,61 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   View, Text, ScrollView, TouchableOpacity,
-  StyleSheet, SafeAreaView, StatusBar, Alert, ActivityIndicator,
+  StyleSheet, StatusBar, Alert, ActivityIndicator,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import { db } from '../firebase';
-import { doc, updateDoc, serverTimestamp } from 'firebase/firestore';
+import { db, auth } from '../firebase';
+import { doc, updateDoc, serverTimestamp, getDoc } from 'firebase/firestore';
 
-const STATUS_STEPS = ['pending', 'accepted', 'picked_up', 'weight_verified', 'verified', 'paid', 'completed'];
+// B2B direct flow: no pickup agent involved
+const STATUS_STEPS = ['pending', 'accepted', 'picked_up', 'weight_verified', 'verified', 'completed'];
 
 const STATUS_CONFIG = {
-  pending:          { label: 'Awaiting Review',    color: '#fbbf24', icon: 'time-outline' },
-  accepted:         { label: 'Accepted',           color: '#34d399', icon: 'checkmark-circle-outline' },
-  picked_up:        { label: 'Picked Up',          color: '#60a5fa', icon: 'car-outline' },
-  weight_verified:  { label: 'Weight Verified',    color: '#8b5cf6', icon: 'scale-outline' },
-  visit_requested:  { label: 'Visit Requested',    color: '#f59e0b', icon: 'location-outline' },
-  verified:         { label: 'Seller Verified',    color: '#10b981', icon: 'checkmark-done-outline' },
-  paid:             { label: 'Payment Complete',   color: '#06b6d4', icon: 'wallet-outline' },
-  completed:        { label: 'Completed',          color: '#a78bfa', icon: 'ribbon-outline' },
-  rejected:         { label: 'Rejected',           color: '#f87171', icon: 'close-circle-outline' },
+  pending:         { label: 'Order Placed',      color: '#fbbf24', icon: 'time-outline' },
+  accepted:        { label: 'Accepted by Dealer',color: '#34d399', icon: 'checkmark-circle-outline' },
+  picked_up:       { label: 'Picked Up',         color: '#60a5fa', icon: 'cube-outline' },
+  weight_verified: { label: 'Weight Verified',   color: '#8b5cf6', icon: 'scale-outline' },
+  verified:        { label: 'Seller Confirmed',  color: '#10b981', icon: 'checkmark-done-outline' },
+  completed:       { label: 'Completed',         color: '#10b981', icon: 'ribbon-outline' },
+  rejected:        { label: 'Rejected',          color: '#f87171', icon: 'close-circle-outline' },
 };
 
 export default function OrderTracking({ route, navigation }) {
   const { order } = route.params;
   const [currentStatus, setCurrentStatus] = useState(order.status);
   const [loading, setLoading] = useState(false);
+  const [userRole, setUserRole] = useState(null);
+  const [isSeller, setIsSeller] = useState(false);
+
+  useEffect(() => {
+    checkUserRole();
+  }, []);
+
+  const checkUserRole = async () => {
+    try {
+      const userDoc = await getDoc(doc(db, 'users', auth.currentUser.uid));
+      if (userDoc.exists()) {
+        const role = userDoc.data().role;
+        const sellerId = order.sellerId;
+        setUserRole(role);
+        setIsSeller(auth.currentUser.uid === sellerId);
+      }
+    } catch (error) {
+      console.error('Error checking user role:', error);
+    }
+  };
 
   const statusCfg = STATUS_CONFIG[currentStatus] || STATUS_CONFIG.pending;
   const currentStep = STATUS_STEPS.indexOf(currentStatus);
 
   const handleWeightVerification = () => {
-    navigation.navigate('WeightVerificationScreen', { order: { ...order, status: currentStatus } });
+    // Only sellers can accept/reject weight verification
+    if (isSeller) {
+      navigation.navigate('SellerVerificationScreen', { order: { ...order, status: currentStatus } });
+    } else {
+      navigation.navigate('WeightVerificationScreen', { order: { ...order, status: currentStatus } });
+    }
   };
 
   const handlePayment = () => {
@@ -87,8 +112,7 @@ export default function OrderTracking({ route, navigation }) {
   const isTerminal = currentStatus === 'completed' || currentStatus === 'rejected';
   const needsWeightVerification = currentStatus === 'picked_up';
   const needsPayment = currentStatus === 'verified';
-  const awaitingSellerVerification = currentStatus === 'weight_verified' || currentStatus === 'visit_requested';
-  const awaitingPayment = currentStatus === 'paid';
+  const awaitingSellerVerification = currentStatus === 'weight_verified';
 
   return (
     <SafeAreaView style={styles.container}>
@@ -165,37 +189,38 @@ export default function OrderTracking({ route, navigation }) {
           </View>
         )}
 
-        {/* Special Action Buttons */}
-        {needsWeightVerification && (
+        {/* Special Action Buttons - Only for non-sellers */}
+        {!isSeller && needsWeightVerification && (
           <TouchableOpacity style={styles.specialBtn} onPress={handleWeightVerification}>
             <Ionicons name="scale-outline" size={20} color="#0f172a" />
             <Text style={styles.advanceBtnText}>Verify Weight</Text>
           </TouchableOpacity>
         )}
 
-        {needsPayment && (
+        {!isSeller && needsPayment && (
           <TouchableOpacity style={styles.specialBtn} onPress={handlePayment}>
             <Ionicons name="wallet-outline" size={20} color="#0f172a" />
             <Text style={styles.advanceBtnText}>Process Payment</Text>
           </TouchableOpacity>
         )}
 
-        {awaitingSellerVerification && (
+        {/* Seller can only accept/reject weight verification */}
+        {isSeller && (currentStatus === 'weight_verified' || currentStatus === 'visit_requested') && (
+          <TouchableOpacity style={styles.specialBtn} onPress={handleWeightVerification}>
+            <Ionicons name="checkmark-circle-outline" size={20} color="#0f172a" />
+            <Text style={styles.advanceBtnText}>Review Weight Verification</Text>
+          </TouchableOpacity>
+        )}
+
+        {awaitingSellerVerification && !isSeller && (
           <View style={styles.waitingBadge}>
             <Ionicons name="hourglass-outline" size={18} color="#f59e0b" />
             <Text style={styles.waitingText}>Awaiting seller verification</Text>
           </View>
         )}
 
-        {awaitingPayment && (
-          <View style={styles.waitingBadge}>
-            <Ionicons name="hourglass-outline" size={18} color="#06b6d4" />
-            <Text style={styles.waitingText}>Payment processing...</Text>
-          </View>
-        )}
-
-        {/* Advance Status Button */}
-        {!isTerminal && !needsWeightVerification && !needsPayment && !awaitingSellerVerification && !awaitingPayment && nextStatus && (
+        {/* Advance Status Button - Only for non-sellers */}
+        {!isSeller && !isTerminal && !needsWeightVerification && !needsPayment && !awaitingSellerVerification && nextStatus && (
           <TouchableOpacity
             style={[styles.advanceBtn, loading && { opacity: 0.6 }]}
             onPress={advanceStatus}

@@ -1,12 +1,13 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   View, Text, ScrollView, TextInput, TouchableOpacity,
-  StyleSheet, SafeAreaView, StatusBar, ActivityIndicator,
+  StyleSheet, StatusBar, ActivityIndicator,
   Alert, KeyboardAvoidingView, Platform,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { auth, db } from '../firebase';
-import { collection, addDoc, serverTimestamp, query, where, getDocs } from 'firebase/firestore';
+import { collection, addDoc, serverTimestamp, query, where, getDocs, doc, getDoc } from 'firebase/firestore';
 import * as Location from 'expo-location';
 import { sendNotification, NotificationTemplates } from '../notificationHelper';
 
@@ -21,6 +22,52 @@ export default function CreateOrder({ route, navigation }) {
 
   const [quantities, setQuantities] = useState({});
   const [loading, setLoading] = useState(false);
+  const [kycStatus, setKycStatus] = useState(null);
+  const [checkingKyc, setCheckingKyc] = useState(true);
+
+  useEffect(() => {
+    checkKYCStatus();
+  }, []);
+
+  const checkKYCStatus = async () => {
+    try {
+      const userDoc = await getDoc(doc(db, 'users', auth.currentUser.uid));
+      if (userDoc.exists()) {
+        const status = userDoc.data().kycStatus;
+        setKycStatus(status);
+        
+        if (status === 'not_submitted') {
+          Alert.alert(
+            'KYC Required',
+            'Please complete KYC verification to create orders.',
+            [
+              { text: 'Cancel', onPress: () => navigation.goBack(), style: 'cancel' },
+              { text: 'Complete KYC', onPress: () => navigation.navigate('KYCVerification') },
+            ]
+          );
+        } else if (status === 'pending') {
+          Alert.alert(
+            'KYC Under Review',
+            'Your KYC is being reviewed by admin. You can create orders once approved.',
+            [{ text: 'OK', onPress: () => navigation.goBack() }]
+          );
+        } else if (status === 'rejected') {
+          Alert.alert(
+            'KYC Rejected',
+            'Your KYC was rejected. Please resubmit with correct documents.',
+            [
+              { text: 'Cancel', onPress: () => navigation.goBack(), style: 'cancel' },
+              { text: 'Resubmit KYC', onPress: () => navigation.navigate('KYCVerification') },
+            ]
+          );
+        }
+      }
+    } catch (error) {
+      console.error('Error checking KYC:', error);
+    } finally {
+      setCheckingKyc(false);
+    }
+  };
 
   React.useEffect(() => {
     const initial = {};
@@ -52,6 +99,12 @@ export default function CreateOrder({ route, navigation }) {
   };
 
   const handleSubmit = async () => {
+    // Check KYC before submitting
+    if (kycStatus !== 'approved') {
+      Alert.alert('KYC Required', 'Your KYC must be approved to create orders.');
+      return;
+    }
+
     if (!hasAnyQuantity()) {
       Alert.alert('No materials', 'Enter quantity for at least one material.');
       return;
@@ -87,23 +140,12 @@ export default function CreateOrder({ route, navigation }) {
 
     const finalTotalKg = parseFloat(totalKgNum.toFixed(1));
     const finalEstimated = parseFloat(estimatedAmountNum.toFixed(0));
-    const belowMinimum = minKg > 0 && finalTotalKg < minKg;
 
-    // Get seller name
-    let sellerName = 'Seller';
-    try {
-      const userQuery = query(collection(db, 'users'), where('__name__', '==', auth.currentUser.uid));
-      const userSnap = await getDocs(userQuery);
-      if (!userSnap.empty) {
-        sellerName = userSnap.docs[0].data().name || 'Seller';
-      }
-    } catch (e) {
-      console.log('Failed to get seller name:', e);
-    }
+    const isBelowMinimum = minKg > 0 && finalTotalKg < minKg;
 
     const orderData = {
       sellerId: auth.currentUser?.uid,
-      sellerName: sellerName,
+      sellerName: auth.currentUser?.displayName || 'Business',
       agencyId: agency.id,
       agencyName: agency.businessName || 'Unnamed Agency',
       agencyLatitude: agency.latitude || null,
@@ -113,9 +155,8 @@ export default function CreateOrder({ route, navigation }) {
       estimatedAmount: finalEstimated,
       sellerLatitude,
       sellerLongitude,
-      minPickupKg: minKg,
-      belowMinimum,
-      status: 'pending',
+      status: isBelowMinimum ? 'rejected' : 'pending',
+      ...(isBelowMinimum && { rejectedAt: serverTimestamp(), rejectionReason: `Below minimum pickup quantity of ${minKg} kg` }),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
@@ -124,12 +165,15 @@ export default function CreateOrder({ route, navigation }) {
       const docRef = await addDoc(collection(db, 'orders'), orderData);
       
       // Send notification to agency
+      const sellerName = auth.currentUser?.displayName || 'Business';
       const notif = NotificationTemplates.newOrder(sellerName, finalTotalKg);
       await sendNotification(agency.id, notif.type, notif.message, docRef.id);
       
       Alert.alert(
-        'Order Sent!',
-        'Your order has been sent to the agency for review.',
+        isBelowMinimum ? 'Order Rejected' : 'Order Sent!',
+        isBelowMinimum
+          ? `Your order (${finalTotalKg} kg) is below the minimum pickup of ${minKg} kg and was automatically rejected.`
+          : 'Your order has been sent to the agency for review.',
         [{ text: 'OK', onPress: () => navigation.navigate('SellerTabs', { screen: 'Orders' }) }]
       );
     } catch (error) {
@@ -143,6 +187,39 @@ export default function CreateOrder({ route, navigation }) {
   return (
     <SafeAreaView style={styles.container}>
       <StatusBar barStyle="light-content" backgroundColor="#0f172a" />
+      
+      {checkingKyc ? (
+        <View style={styles.loadingContainer}>
+          <ActivityIndicator size="large" color="#60a5fa" />
+          <Text style={styles.loadingText}>Checking KYC status...</Text>
+        </View>
+      ) : kycStatus !== 'approved' ? (
+        <View style={styles.kycBlockContainer}>
+          <View style={styles.kycBlockContent}>
+            <Ionicons name="shield-outline" size={64} color="#fbbf24" />
+            <Text style={styles.kycBlockTitle}>KYC Verification Required</Text>
+            <Text style={styles.kycBlockText}>
+              {kycStatus === 'not_submitted' && 'Complete KYC verification to create orders'}
+              {kycStatus === 'pending' && 'Your KYC is under review by admin'}
+              {kycStatus === 'rejected' && 'Your KYC was rejected. Please resubmit'}
+            </Text>
+            <TouchableOpacity 
+              style={styles.kycBlockButton}
+              onPress={() => {
+                if (kycStatus === 'pending') {
+                  navigation.goBack();
+                } else {
+                  navigation.navigate('KYCVerification');
+                }
+              }}
+            >
+              <Text style={styles.kycBlockButtonText}>
+                {kycStatus === 'pending' ? 'Go Back' : 'Complete KYC'}
+              </Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      ) : (
       <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={{ flex: 1 }}>
         <ScrollView contentContainerStyle={styles.scrollContent}>
 
@@ -213,7 +290,7 @@ export default function CreateOrder({ route, navigation }) {
                 <View style={styles.belowMinWarning}>
                   <Ionicons name="information-circle" size={16} color="#fbbf24" />
                   <Text style={styles.belowMinWarningText}>
-                    Below minimum ({minKg} kg). Agency will assign pickup agent after accepting.
+                    Below minimum ({minKg} kg). Dealer will still review your order.
                   </Text>
                 </View>
               )}
@@ -235,12 +312,23 @@ export default function CreateOrder({ route, navigation }) {
           </TouchableOpacity>
         </View>
       </KeyboardAvoidingView>
+      )}
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#0f172a' },
+  loadingContainer: { flex: 1, justifyContent: 'center', alignItems: 'center' },
+  loadingText: { color: '#94a3b8', fontSize: 14, marginTop: 12 },
+  
+  kycBlockContainer: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 20 },
+  kycBlockContent: { alignItems: 'center', backgroundColor: '#1e293b', borderRadius: 20, padding: 32, borderWidth: 1, borderColor: '#334155' },
+  kycBlockTitle: { color: '#f1f5f9', fontSize: 22, fontWeight: '700', marginTop: 20, marginBottom: 12, textAlign: 'center' },
+  kycBlockText: { color: '#94a3b8', fontSize: 15, textAlign: 'center', marginBottom: 24, lineHeight: 22 },
+  kycBlockButton: { backgroundColor: '#2563eb', borderRadius: 12, paddingVertical: 14, paddingHorizontal: 32 },
+  kycBlockButtonText: { color: '#fff', fontSize: 16, fontWeight: '700' },
+  
   scrollContent: { padding: 20, paddingBottom: 120 },
   header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 24 },
   headerTitle: { color: '#f1f5f9', fontSize: 22, fontWeight: '700' },

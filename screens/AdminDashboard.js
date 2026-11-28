@@ -1,11 +1,11 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import {
-  View, Text, ScrollView, TouchableOpacity, StyleSheet,
-  SafeAreaView, StatusBar, ActivityIndicator, RefreshControl, Alert,
+  View, Text, ScrollView, TouchableOpacity, StyleSheet, StatusBar, ActivityIndicator, RefreshControl, Alert,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { db, auth } from '../firebase';
-import { collection, getDocs, query, where, orderBy, limit } from 'firebase/firestore';
+import { collection, getDocs, query, where, orderBy, limit, doc, getDoc } from 'firebase/firestore';
 import { signOut } from 'firebase/auth';
 import { AD, ADS, ADR } from '../adminTheme';
 import NotificationBell from '../components/NotificationBell';
@@ -15,6 +15,7 @@ export default function AdminDashboard({ navigation }) {
   const [recentOrders, setRecentOrders] = useState([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [walletBalance, setWalletBalance] = useState(0);
 
   const fetchStats = useCallback(async () => {
     try {
@@ -31,6 +32,13 @@ export default function AdminDashboard({ navigation }) {
       const byStatus = (s) => orders.filter(o => o.status === s).length;
       const pendingKyc = users.filter(u => u.kycStatus === 'pending').length;
       const totalRevenue = orders.filter(o => o.status === 'completed').reduce((s, o) => s + (o.estimatedAmount || 0), 0);
+      const adminEarnings = orders.filter(o => o.status === 'completed').reduce((s, o) => s + (o.adminCommission || 0), 0);
+
+      // Get admin wallet balance
+      const adminDoc = await getDoc(doc(db, 'users', auth.currentUser.uid));
+      if (adminDoc.exists()) {
+        setWalletBalance(adminDoc.data().walletBalance || 0);
+      }
 
       setStats({
         totalUsers: users.length,
@@ -45,6 +53,7 @@ export default function AdminDashboard({ navigation }) {
         activeOrders: orders.filter(o => ['accepted', 'assigned', 'in_progress', 'picked'].includes(o.status)).length,
         pendingKyc,
         totalRevenue,
+        adminEarnings,
         totalRates: ratesSnap.size,
       });
 
@@ -127,9 +136,28 @@ export default function AdminDashboard({ navigation }) {
           </View>
         </View>
 
+        {/* Admin Wallet Card */}
+        <TouchableOpacity 
+          style={styles.walletCard}
+          onPress={() => navigation.navigate('WalletScreen')}
+          activeOpacity={0.8}
+        >
+          <View style={styles.walletLeft}>
+            <View style={styles.walletIconBg}>
+              <Ionicons name="wallet" size={24} color="#fff" />
+            </View>
+            <View>
+              <Text style={styles.walletLabel}>My Wallet</Text>
+              <Text style={styles.walletBalance}>₹{walletBalance.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</Text>
+              <Text style={styles.walletEarnings}>Total Earnings: ₹{stats?.adminEarnings?.toLocaleString('en-IN') || '0'}</Text>
+            </View>
+          </View>
+          <Ionicons name="chevron-forward" size={24} color={AD.success} />
+        </TouchableOpacity>
+
         {/* KYC Alert */}
         {stats?.pendingKyc > 0 && (
-          <TouchableOpacity style={styles.kycAlert} onPress={() => navigation.navigate('KYC')}>
+          <TouchableOpacity style={styles.kycAlert} onPress={() => navigation.navigate('AdminKYC')}>
             <View style={styles.kycAlertLeft}>
               <Ionicons name="alert-circle-outline" size={20} color={AD.warning} />
               <Text style={styles.kycAlertText}>{stats.pendingKyc} KYC verification{stats.pendingKyc > 1 ? 's' : ''} pending review</Text>
@@ -182,7 +210,7 @@ export default function AdminDashboard({ navigation }) {
           {[
             { label: 'Manage Users',   icon: 'people-outline',   color: AD.primary,  bg: AD.primaryLight, tab: 'Users' },
             { label: 'View Orders',    icon: 'list-outline',     color: AD.info,     bg: AD.infoLight,    tab: 'Orders' },
-            { label: 'KYC Review',     icon: 'shield-outline',   color: AD.warning,  bg: AD.warningLight, tab: 'KYC' },
+            { label: 'KYC Review',     icon: 'shield-outline',   color: AD.warning,  bg: AD.warningLight, tab: 'AdminKYC' },
             { label: 'Scrap Rates',    icon: 'pricetag-outline', color: AD.success,  bg: AD.successLight, tab: 'Users' },
           ].map((a, i) => (
             <TouchableOpacity key={i} style={styles.actionCard} onPress={() => navigation.navigate(a.tab)} activeOpacity={0.8}>
@@ -245,6 +273,20 @@ const styles = StyleSheet.create({
   revenueValue: { fontSize: 32, fontWeight: '900', color: AD.primaryDark, marginBottom: 4 },
   revenueSub: { fontSize: 12, color: AD.primaryText, opacity: 0.7 },
   revenueIcon: { width: 64, height: 64, borderRadius: 32, backgroundColor: AD.primary + '20', alignItems: 'center', justifyContent: 'center' },
+
+  walletCard: {
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
+    backgroundColor: AD.successLight, borderRadius: ADR.xl, padding: 18,
+    marginBottom: 14, borderWidth: 1.5, borderColor: AD.successBorder, ...ADS.cardMd,
+  },
+  walletLeft: { flexDirection: 'row', alignItems: 'center', gap: 14, flex: 1 },
+  walletIconBg: {
+    width: 56, height: 56, borderRadius: 28, backgroundColor: AD.success,
+    alignItems: 'center', justifyContent: 'center',
+  },
+  walletLabel: { fontSize: 12, color: AD.success, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 0.5, marginBottom: 4 },
+  walletBalance: { fontSize: 28, fontWeight: '900', color: AD.success, marginBottom: 2 },
+  walletEarnings: { fontSize: 11, color: AD.textMuted },
 
   kycAlert: {
     flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',

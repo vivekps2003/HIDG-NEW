@@ -6,7 +6,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { auth, db } from '../firebase';
-import { collection, query, where, onSnapshot, addDoc, serverTimestamp, getDocs } from 'firebase/firestore';
+import { collection, query, where, onSnapshot, addDoc, serverTimestamp, getDocs, doc, getDoc } from 'firebase/firestore';
 import { P, PS, PR } from '../pickupTheme';
 
 export default function AvailableOrders({ navigation }) {
@@ -15,19 +15,48 @@ export default function AvailableOrders({ navigation }) {
   const [selectedOrder, setSelectedOrder] = useState(null);
   const [commissionPerKg, setCommissionPerKg] = useState('');
   const [sending, setSending] = useState(false);
+  const [kycStatus, setKycStatus] = useState(null);
+  const [checkingKyc, setCheckingKyc] = useState(true);
 
   useEffect(() => {
+    checkKYCStatus();
+  }, []);
+
+  const checkKYCStatus = async () => {
+    try {
+      const userDoc = await getDoc(doc(db, 'users', auth.currentUser.uid));
+      if (userDoc.exists()) {
+        const status = userDoc.data().kycStatus;
+        setKycStatus(status);
+        
+        if (status !== 'approved') {
+          setCheckingKyc(false);
+          setLoading(false);
+          return;
+        }
+      }
+    } catch (error) {
+      console.error('Error checking KYC:', error);
+    }
+    setCheckingKyc(false);
+    fetchOrders();
+  };
+
+  const fetchOrders = () => {
     // Listen to orders with status 'accepted' (broadcast to all pickup agents)
     const q = query(collection(db, 'orders'), where('status', '==', 'accepted'));
     const unsub = onSnapshot(q, snap => {
-      setOrders(snap.docs.map(d => ({ id: d.id, ...d.data() })));
+      const ordersList = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+      // Sort by createdAt descending (latest first)
+      ordersList.sort((a, b) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0));
+      setOrders(ordersList);
       setLoading(false);
     }, err => {
       Alert.alert('Error', err.message);
       setLoading(false);
     });
     return () => unsub();
-  }, []);
+  };
 
   const handleSendOffer = async () => {
     const commission = parseFloat(commissionPerKg);
@@ -72,6 +101,51 @@ export default function AvailableOrders({ navigation }) {
       setSending(false);
     }
   };
+
+  if (checkingKyc) return (
+    <SafeAreaView style={styles.container}>
+      <StatusBar barStyle="dark-content" backgroundColor={P.bg} />
+      <View style={styles.centered}>
+        <ActivityIndicator size="large" color={P.primary} />
+        <Text style={styles.loadingText}>Checking KYC status...</Text>
+      </View>
+    </SafeAreaView>
+  );
+
+  if (kycStatus !== 'approved') return (
+    <SafeAreaView style={styles.container}>
+      <StatusBar barStyle="dark-content" backgroundColor={P.bg} />
+      <View style={styles.kycBlockContainer}>
+        <View style={styles.kycBlockContent}>
+          <Ionicons 
+            name={kycStatus === 'pending' ? 'time-outline' : kycStatus === 'rejected' ? 'close-circle-outline' : 'shield-outline'} 
+            size={64} 
+            color={kycStatus === 'pending' ? P.warning : kycStatus === 'rejected' ? P.danger : P.textMuted} 
+          />
+          <Text style={styles.kycBlockTitle}>KYC Verification Required</Text>
+          <Text style={styles.kycBlockText}>
+            {kycStatus === 'not_submitted' && 'Complete KYC verification to accept pickup orders'}
+            {kycStatus === 'pending' && 'Your KYC is under review by admin. You can work once approved.'}
+            {kycStatus === 'rejected' && 'Your KYC was rejected. Please resubmit with correct details.'}
+          </Text>
+          <TouchableOpacity 
+            style={styles.kycBlockButton}
+            onPress={() => {
+              if (kycStatus === 'pending') {
+                navigation.goBack();
+              } else {
+                navigation.navigate('KYCVerification');
+              }
+            }}
+          >
+            <Text style={styles.kycBlockButtonText}>
+              {kycStatus === 'pending' ? 'Go Back' : kycStatus === 'rejected' ? 'Resubmit KYC' : 'Complete KYC'}
+            </Text>
+          </TouchableOpacity>
+        </View>
+      </View>
+    </SafeAreaView>
+  );
 
   if (loading) return (
     <SafeAreaView style={styles.container}>
@@ -252,6 +326,13 @@ const styles = StyleSheet.create({
   emptyIcon: { width: 72, height: 72, borderRadius: 36, backgroundColor: P.primaryLight, alignItems: 'center', justifyContent: 'center' },
   emptyTitle: { fontSize: 18, fontWeight: '700', color: P.textPrimary },
   emptySub: { fontSize: 14, color: P.textMuted, textAlign: 'center', paddingHorizontal: 40 },
+
+  kycBlockContainer: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 20 },
+  kycBlockContent: { alignItems: 'center', backgroundColor: P.surface, borderRadius: PR.xl, padding: 32, borderWidth: 1, borderColor: P.border, ...PS.cardMd },
+  kycBlockTitle: { color: P.textPrimary, fontSize: 22, fontWeight: '700', marginTop: 20, marginBottom: 12, textAlign: 'center' },
+  kycBlockText: { color: P.textMuted, fontSize: 15, textAlign: 'center', marginBottom: 24, lineHeight: 22 },
+  kycBlockButton: { backgroundColor: P.primary, borderRadius: PR.lg, paddingVertical: 14, paddingHorizontal: 32, ...PS.btn },
+  kycBlockButtonText: { color: '#fff', fontSize: 16, fontWeight: '700' },
 
   card: { backgroundColor: P.surface, borderRadius: PR.xl, padding: 16, borderWidth: 1, borderColor: P.border, ...PS.card },
   cardHeader: { flexDirection: 'row', alignItems: 'flex-start', marginBottom: 8 },

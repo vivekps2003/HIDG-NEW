@@ -1,10 +1,11 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import {
-  View, Text, ScrollView, TouchableOpacity, StyleSheet,
-  SafeAreaView, StatusBar, ActivityIndicator, Alert,
-  TextInput, RefreshControl,
+  View, Text, ScrollView, TouchableOpacity, StyleSheet, StatusBar, ActivityIndicator, Alert,
+  TextInput, RefreshControl, Modal,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
+import { useNavigation } from '@react-navigation/native';
 import { db } from '../firebase';
 import { collection, getDocs, doc, updateDoc, serverTimestamp } from 'firebase/firestore';
 import { AD, ADS, ADR } from '../adminTheme';
@@ -24,12 +25,14 @@ const STATUS_CONFIG = {
 };
 
 export default function AdminOrders() {
+  const navigation = useNavigation();
   const [orders, setOrders] = useState([]);
   const [filtered, setFiltered] = useState([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [activeTab, setActiveTab] = useState('All');
   const [search, setSearch] = useState('');
+  const [filterVisible, setFilterVisible] = useState(false);
 
   const fetchOrders = useCallback(async () => {
     try {
@@ -123,13 +126,59 @@ export default function AdminOrders() {
         {search.length > 0 && <TouchableOpacity onPress={() => setSearch('')}><Ionicons name="close-circle" size={17} color={AD.textMuted} /></TouchableOpacity>}
       </View>
 
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.tabRow} contentContainerStyle={{ paddingHorizontal: 16 }}>
-        {STATUS_TABS.map(tab => (
-          <TouchableOpacity key={tab} style={[styles.tab, activeTab === tab && styles.tabActive]} onPress={() => setActiveTab(tab)}>
-            <Text style={[styles.tabText, activeTab === tab && styles.tabTextActive]}>{tab}</Text>
-          </TouchableOpacity>
-        ))}
-      </ScrollView>
+      {/* Filter Button */}
+      <View style={styles.filterRow}>
+        <TouchableOpacity 
+          style={styles.filterBtn} 
+          onPress={() => setFilterVisible(true)}
+          activeOpacity={0.7}
+        >
+          <Ionicons name="funnel-outline" size={16} color={AD.primary} />
+          <Text style={styles.filterBtnText}>{activeTab}</Text>
+          <Ionicons name="chevron-down" size={16} color={AD.primary} />
+        </TouchableOpacity>
+      </View>
+
+      {/* Filter Modal */}
+      <Modal
+        visible={filterVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setFilterVisible(false)}
+      >
+        <TouchableOpacity 
+          style={styles.modalOverlay} 
+          activeOpacity={1} 
+          onPress={() => setFilterVisible(false)}
+        >
+          <View style={styles.modalContent}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Filter by Status</Text>
+              <TouchableOpacity onPress={() => setFilterVisible(false)}>
+                <Ionicons name="close" size={24} color={AD.textPrimary} />
+              </TouchableOpacity>
+            </View>
+            {STATUS_TABS.map(tab => (
+              <TouchableOpacity
+                key={tab}
+                style={[styles.filterOption, activeTab === tab && styles.filterOptionActive]}
+                onPress={() => {
+                  setActiveTab(tab);
+                  setFilterVisible(false);
+                }}
+                activeOpacity={0.7}
+              >
+                <Text style={[styles.filterOptionText, activeTab === tab && styles.filterOptionTextActive]}>
+                  {tab}
+                </Text>
+                {activeTab === tab && (
+                  <Ionicons name="checkmark" size={20} color={AD.primary} />
+                )}
+              </TouchableOpacity>
+            ))}
+          </View>
+        </TouchableOpacity>
+      </Modal>
 
       <ScrollView
         contentContainerStyle={styles.list}
@@ -229,18 +278,102 @@ const styles = StyleSheet.create({
   searchWrap: { flexDirection: 'row', alignItems: 'center', backgroundColor: AD.surface, margin: 16, borderRadius: ADR.lg, paddingHorizontal: 14, paddingVertical: 10, borderWidth: 1, borderColor: AD.border, ...ADS.card },
   searchInput: { flex: 1, fontSize: 14, color: AD.textPrimary },
 
-  tabRow: { maxHeight: 50, backgroundColor: AD.surface, borderBottomWidth: 1, borderBottomColor: AD.border, paddingVertical: 8 },
-  tab: { paddingHorizontal: 14, paddingVertical: 7, borderRadius: 20, marginHorizontal: 4, backgroundColor: AD.surfaceAlt, borderWidth: 1, borderColor: AD.border },
-  tabActive: { backgroundColor: AD.primary, borderColor: AD.primary },
-  tabText: { color: AD.textSecondary, fontSize: 13, fontWeight: '600' },
-  tabTextActive: { color: '#fff' },
+  filterRow: { 
+    paddingHorizontal: 16, 
+    paddingVertical: 12, 
+    backgroundColor: AD.surface,
+    borderBottomWidth: 1,
+    borderBottomColor: AD.border,
+  },
+  filterBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: AD.primaryLight,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderRadius: ADR.lg,
+    borderWidth: 1.5,
+    borderColor: AD.primary + '40',
+    alignSelf: 'flex-start',
+  },
+  filterBtnText: {
+    color: AD.primary,
+    fontSize: 14,
+    fontWeight: '700',
+  },
+
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.5)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 20,
+  },
+  modalContent: {
+    backgroundColor: AD.surface,
+    borderRadius: ADR.xl,
+    width: '100%',
+    maxWidth: 400,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.3,
+    shadowRadius: 8,
+    elevation: 8,
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    padding: 20,
+    borderBottomWidth: 1,
+    borderBottomColor: AD.border,
+  },
+  modalTitle: {
+    fontSize: 18,
+    fontWeight: '700',
+    color: AD.textPrimary,
+  },
+  filterOption: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 20,
+    paddingVertical: 16,
+    borderBottomWidth: 1,
+    borderBottomColor: AD.border,
+  },
+  filterOptionActive: {
+    backgroundColor: AD.primaryLight,
+  },
+  filterOptionText: {
+    fontSize: 15,
+    fontWeight: '600',
+    color: AD.textSecondary,
+  },
+  filterOptionTextActive: {
+    color: AD.primary,
+    fontWeight: '700',
+  },
 
   list: { padding: 16, paddingBottom: 40 },
   emptyBox: { alignItems: 'center', paddingTop: 60, gap: 10 },
   emptyIcon: { width: 72, height: 72, borderRadius: 36, backgroundColor: AD.primaryLight, alignItems: 'center', justifyContent: 'center' },
   emptyTitle: { fontSize: 16, fontWeight: '600', color: AD.textMuted },
 
-  card: { backgroundColor: AD.surface, borderRadius: ADR.xl, padding: 16, borderWidth: 1, borderColor: AD.border, ...ADS.card, marginBottom: 12 },
+  card: { 
+    backgroundColor: AD.surface, 
+    borderRadius: ADR.xl, 
+    padding: 16, 
+    borderWidth: 1, 
+    borderColor: AD.border, 
+    marginBottom: 12,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.1,
+    shadowRadius: 4,
+    elevation: 3,
+  },
   cardHeader: { flexDirection: 'row', alignItems: 'flex-start', marginBottom: 12 },
   orderId: { fontSize: 17, fontWeight: '800', color: AD.textPrimary },
   orderTime: { fontSize: 11, color: AD.textMuted, marginTop: 2 },

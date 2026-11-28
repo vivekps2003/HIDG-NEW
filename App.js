@@ -2,6 +2,7 @@ import { NavigationContainer } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import ErrorBoundary from './components/ErrorBoundary';
 import OfflineBanner from './components/OfflineBanner';
+import InAppAlert from './components/InAppAlert';
 
 import LoginScreen from './screens/LoginScreen';
 import RegisterScreen from './screens/RegisterScreen';
@@ -27,24 +28,34 @@ import SellerVerificationScreen from './screens/SellerVerificationScreen';
 import AdminPaymentDistribution from './screens/AdminPaymentDistribution';
 import AvailableOrders from './screens/AvailableOrders';
 import PickupOffersForSeller from './screens/PickupOffersForSeller';
-import OrderDebugScreen from './screens/OrderDebugScreen';
+import AdminSupportTicketsScreen from './screens/AdminSupportTicketsScreen';
+import AdminComplaintsScreen from './screens/AdminComplaintsScreen';
 import NotificationsScreen from './screens/NotificationsScreen';
-import AccountDebugScreen from './screens/AccountDebugScreen';
 import TermsAndConditionsScreen from './screens/TermsAndConditionsScreen';
 import PrivacyPolicyScreen from './screens/PrivacyPolicyScreen';
 import SupportScreen from './screens/SupportScreen';
 import ComplaintScreen from './screens/ComplaintScreen';
-import AdminSupportTicketsScreen from './screens/AdminSupportTicketsScreen';
-import AdminComplaintsScreen from './screens/AdminComplaintsScreen';
+import KYCVerificationScreen from './screens/KYCVerificationScreen';
+import KYCStatusScreen from './screens/KYCStatusScreen';
+import AdminKYC from './screens/AdminKYC';
+import WalletScreen from './screens/WalletScreen';
+import EntityTypeFixScreen from './screens/EntityTypeFixScreen';
+import OrderBill from './screens/OrderBill';
+import ManualBillScreen from './screens/ManualBillScreen';
+import ManualBillHistoryScreen from './screens/ManualBillHistoryScreen';
 
 const Stack = createNativeStackNavigator();
+
+// Debug mode flag - set to false for production
+const __DEV_MODE__ = false;
 
 export default function App() {
   return (
     <ErrorBoundary>
       <OfflineBanner />
       <NavigationContainer>
-        <Stack.Navigator screenOptions={{ headerShown: false }}>
+        <InAppAlert />
+        <Stack.Navigator initialRouteName="HomeRouter" screenOptions={{ headerShown: false }}>
         {/* Auth */}
         <Stack.Screen name="Login" component={LoginScreen} />
         <Stack.Screen name="Register" component={RegisterScreen} />
@@ -73,15 +84,26 @@ export default function App() {
         <Stack.Screen name="AdminPaymentDistribution" component={AdminPaymentDistribution} />
         <Stack.Screen name="AvailableOrders" component={AvailableOrders} />
         <Stack.Screen name="PickupOffersForSeller" component={PickupOffersForSeller} />
-        <Stack.Screen name="OrderDebugScreen" component={OrderDebugScreen} />
+        
+        {/* Debug Screens - Only in development */}
+        {__DEV_MODE__ && <Stack.Screen name="OrderDebugScreen" component={require('./screens/OrderDebugScreen').default} />}
+        {__DEV_MODE__ && <Stack.Screen name="AccountDebugScreen" component={require('./screens/AccountDebugScreen').default} />}
+        
         <Stack.Screen name="NotificationsScreen" component={NotificationsScreen} />
-        <Stack.Screen name="AccountDebugScreen" component={AccountDebugScreen} />
         <Stack.Screen name="TermsAndConditionsScreen" component={TermsAndConditionsScreen} />
         <Stack.Screen name="PrivacyPolicyScreen" component={PrivacyPolicyScreen} />
         <Stack.Screen name="SupportScreen" component={SupportScreen} />
         <Stack.Screen name="ComplaintScreen" component={ComplaintScreen} />
         <Stack.Screen name="AdminSupportTicketsScreen" component={AdminSupportTicketsScreen} />
         <Stack.Screen name="AdminComplaintsScreen" component={AdminComplaintsScreen} />
+        <Stack.Screen name="KYCVerification" component={KYCVerificationScreen} />
+        <Stack.Screen name="KYCStatus" component={KYCStatusScreen} />
+        <Stack.Screen name="AdminKYC" component={AdminKYC} />
+        <Stack.Screen name="WalletScreen" component={WalletScreen} />
+        <Stack.Screen name="EntityTypeFixScreen" component={EntityTypeFixScreen} />
+        <Stack.Screen name="OrderBill" component={OrderBill} />
+        <Stack.Screen name="ManualBillScreen" component={ManualBillScreen} />
+        <Stack.Screen name="ManualBillHistoryScreen" component={ManualBillHistoryScreen} />
 
       </Stack.Navigator>
     </NavigationContainer>
